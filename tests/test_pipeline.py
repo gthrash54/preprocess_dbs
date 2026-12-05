@@ -1,0 +1,383 @@
+import inspect
+import re
+from pathlib import Path
+import h5py
+import mne
+import numpy as np
+import pytest
+from preprocess_dbs.deartifact import deartifact_segment
+from preprocess_dbs.pipeline import (PROFILES, PROVISIONAL, BUILT_IN, impedance_times, block_streams, drop_absent_lead,
+                                     segment_block)
+
+
+def _three_runs(start=30.0):
+    #3 runs of 5 pulses 0.05 s apart, with a 5 s pause between runs for the cable move:
+    #30.00-30.20 (pulses 0-4), 35.20-35.40 (5-9), 40.40-40.60 (10-14)
+    run = np.arange(5) * 0.05
+    run1 = run + start
+    run2 = run + (run1[-1] + 5.0)
+    run3 = run + (run2[-1] + 5.0)
+    return np.concatenate([run1, run2, run3])
+
+
+def _fake_block(path, times=None, impedance=None, flags=True, confirmed=None,
+                streams=(("ecos", "lfp"), ("emgg", "emg"), ("mic_", "audio"))):
+    #a small file laid out like a clean_dbs output, holding only what segment_block reads: the stim table, the impedance
+    #checks ({amplifier: times}) and each stream's type
+    times = _three_runs() if times is None else np.asarray(times, dtype=float)
+    confirmed = np.ones(len(times), dtype=int) if confirmed is None else np.asarray(confirmed, dtype=int)
+    with h5py.File(path, "w") as f:
+        s = f.create_group("stim")
+        s.create_dataset("time", data=times)
+        s.create_dataset("voice", data=np.array(["A"] * len(times), dtype="S1"))
+        s.create_dataset("confirmed", data=confirmed)
+        if flags:
+            fl = f.create_group("flags")
+            for amp, checks in (impedance or {}).items():
+                fl.create_group(f"impedance_{amp}").create_dataset("time", data=np.asarray(checks, dtype=float))
+        if streams is not None:
+            st = f.create_group("streams")
+            for name, kind in streams:
+                st.create_group(name).attrs["type"] = kind
+    return path
+
+
+def _two_leads(bads=()):
+    #a tiny fake recording with both leads' contacts, 1 s at 1 kHz
+    names = [f"lead{n}_c{k}" for n in (1, 2) for k in range(1, 9)]
+    raw = mne.io.RawArray(np.zeros((16, 1000)), mne.create_info(names, 1000.0, "dbs"), verbose=False)
+    raw.info["bads"] = list(bads)
+    return raw
+
+
+LEAD1 = [f"lead1_c{k}" for k in range(1, 9)]
+LEAD2 = [f"lead2_c{k}" for k in range(1, 9)]
+
+
+#PROFILES
+
+def test_each_provisional_setting_names_its_walker_question():
+    #the plan's test line: each provisional setting is marked, with the Walker question it answers
+    assert set(PROVISIONAL) == set(PROFILES) #every stage has both
+    for stage, marks in PROVISIONAL.items():
+        for setting, question in marks.items():
+            assert setting in PROFILES[stage], f"{stage}: {setting} is marked provisional but isn't a setting"
+            assert re.search(r"Q\d+", question), f"{stage}: {setting} doesn't say which question it answers"
+
+
+def test_the_working_answers_so_far_are_all_marked():
+    #the working answers in the profile on 2026-12-03, each with its question (Q7's was set by Claude and is Garrett's
+    #to confirm). Taking a mark off fails here
+    marked = {setting: re.search(r"Q\d+", question).group(0) for setting, question in PROVISIONAL["stage1"].items()}
+    assert marked == {"blank_template": "Q1", "measure_branches": "Q7", "max_peaks": "Q8", "zscore_pre_ms": "Q4",
+                      "zscore_post_ms": "Q4", "zscore_baseline_condition": "Q4"}
+    assert PROVISIONAL["stage2"] == {} #no stage 2 answer has been given yet
+
+
+def test_a_new_setting_has_to_be_sorted_into_provisional_or_hers():
+    #the only settings that aren't provisional. A setting added to PROFILES without a mark fails here, so someone has to
+    #decide whether it answers an open question
+    for stage in PROFILES:
+        assert set(PROFILES[stage]) - set(PROVISIONAL[stage]) == {"t0_ms"}
+
+
+def test_built_in_answers_name_their_question_and_are_not_settings():
+    assert set(BUILT_IN) == set(PROFILES)
+    for stage, answers in BUILT_IN.items():
+        for name, answer in answers.items():
+            assert name not in PROFILES[stage], f"{stage}: {name} is both a setting and a built-in answer"
+            assert re.search(r"Q\d+|Walker notes", answer), f"{stage}: {name} doesn't say which question it answers"
+    #the open questions with one method in the code, as of 2026-12-03
+    assert set(BUILT_IN["stage1"]) == {"detrend_rule", "rms_signal", "zscore_pooling", "peak_polarity_and_duration",
+                                       "response_baselines", "eight_extrema_filter", "ring_pair", "extremum_times",
+                                       "stim_lead"}
+
+
+def test_time_axis_starts_at_minus_2_ms_in_stage1_and_minus_1_ms_in_stage2():
+    assert PROFILES["stage1"]["t0_ms"] == -2.0
+    assert PROFILES["stage2"]["t0_ms"] == -1.0
+
+
+def test_both_artifact_branches_are_measured():
+    assert PROFILES["stage1"]["measure_branches"] == ("deartifacted", "not_deartifacted")
+
+
+def test_stage1_blanking_is_the_default_of_the_function_it_feeds():
+    #a profile setting and the function's own default are the same choice written twice, so they have to agree
+    assert PROFILES["stage1"]["blank_template"] is inspect.signature(deartifact_segment).parameters["blank"].default
+
+
+def test_stage1_measure_settings_are_the_defaults_of_the_functions_they_feed():
+    erna = pytest.importorskip("analyze_dbs.erna") #analyze_dbs is a separate toolbox: skipped when it isn't installed
+    profile = PROFILES["stage1"]
+    default = lambda function, name: inspect.signature(function).parameters[name].default
+    assert profile["t0_ms"] == default(erna.time_axis_ms, "t0_ms")
+    assert profile["max_peaks"] == default(erna.erna_measures, "max_peaks")
+    assert profile["zscore_pre_ms"] == default(erna.zscore_baselines, "pre")
+    assert profile["zscore_post_ms"] == default(erna.zscore_baselines, "post_ms")
+    assert profile["zscore_baseline_condition"] == default(erna.zscore_baselines, "baseline_condition")
+
+
+#impedance_times
+
+def test_impedance_times_from_every_amplifier_sorted_without_repeats(tmp_path):
+    #each check is logged once per channel, so the same time repeats. The EMG amplifier's checks count too
+    path = _fake_block(tmp_path / "b.h5", impedance={"ecos": [10.0, 2.0, 2.0, 10.0], "pz5_p2": [6.0, 12.0]})
+    assert list(impedance_times(path)) == [2.0, 6.0, 10.0, 12.0]
+
+
+def test_impedance_times_drops_missing_and_infinite_times(tmp_path):
+    #an infinite time would put the start of rest at infinity and quietly give no rest
+    path = _fake_block(tmp_path / "b.h5", impedance={"ecos": [2.0, np.nan, 10.0, np.inf]})
+    assert list(impedance_times(path)) == [2.0, 10.0]
+
+
+def test_no_impedance_check_gives_an_empty_array(tmp_path):
+    path = _fake_block(tmp_path / "b.h5") #has /flags, but no impedance groups in it
+    assert len(impedance_times(path)) == 0
+
+
+def test_file_without_flags_raises_instead_of_reading_as_no_checks(tmp_path):
+    path = _fake_block(tmp_path / "b.h5", flags=False)
+    with pytest.raises(KeyError, match="no /flags group"):
+        impedance_times(path)
+
+
+def test_missing_file_says_so(tmp_path):
+    #each function that opens the file names the path, instead of passing on h5py's own error
+    for function in (impedance_times, block_streams):
+        with pytest.raises(FileNotFoundError, match="no cleaned file"):
+            function(tmp_path / "not_there.h5")
+    with pytest.raises(FileNotFoundError, match="no cleaned file"):
+        segment_block(tmp_path / "not_there.h5", 1)
+
+
+#block_streams
+
+def test_block_streams_keeps_lfp_and_emg_and_leaves_the_rest(tmp_path):
+    path = _fake_block(tmp_path / "b.h5")
+    assert block_streams(path) == {"ecos": "lfp", "emgg": "emg"} #mic_ (audio) is left out
+
+
+def test_block_streams_keeps_every_lfp_stream(tmp_path):
+    #the switching headstage saves the leads and the strips as separate stores
+    path = _fake_block(tmp_path / "b.h5", streams=(("dbs1", "lfp"), ("dbs2", "lfp"), ("ecog", "lfp"), ("micro", "mer")))
+    assert block_streams(path) == {"dbs1": "lfp", "dbs2": "lfp", "ecog": "lfp"}
+
+
+def test_block_streams_reads_a_type_stored_as_bytes(tmp_path):
+    #np.bytes_ makes h5py store, and hand back, bytes (b"lfp"). str(b"lfp") would be "b'lfp'" and match nothing
+    path = _fake_block(tmp_path / "b.h5", streams=(("ecos", np.bytes_("lfp")), ("emgg", np.bytes_("emg"))))
+    assert block_streams(path) == {"ecos": "lfp", "emgg": "emg"}
+
+
+def test_block_streams_without_an_emg_stream_is_fine(tmp_path):
+    path = _fake_block(tmp_path / "b.h5", streams=(("ecos", "lfp"),))
+    assert block_streams(path) == {"ecos": "lfp"}
+
+
+def test_block_streams_without_an_lfp_stream_raises(tmp_path):
+    path = _fake_block(tmp_path / "b.h5", streams=(("emgg", "emg"), ("mic_", "audio")))
+    with pytest.raises(ValueError, match="no lfp stream"):
+        block_streams(path)
+
+
+def test_block_streams_without_a_streams_group_raises(tmp_path):
+    path = _fake_block(tmp_path / "b.h5", streams=None)
+    with pytest.raises(KeyError, match="no /streams group"):
+        block_streams(path)
+
+
+#drop_absent_lead
+
+def test_absent_lead_is_removed_and_the_other_lead_is_untouched():
+    raw = drop_absent_lead(_two_leads(), LEAD2)
+    assert raw.ch_names == LEAD1
+    assert raw.get_data().shape == (8, 1000)
+
+
+def test_absent_lead_takes_its_bad_marks_with_it():
+    raw = drop_absent_lead(_two_leads(bads=["lead1_c5", "lead2_c3"]), LEAD2)
+    assert raw.info["bads"] == ["lead1_c5"]
+
+
+def test_absent_names_not_in_the_recording_are_skipped():
+    #an EMG recording has no lead contacts, so there is nothing to remove. It still comes back as a copy
+    emg = mne.io.RawArray(np.zeros((2, 100)), mne.create_info(["emgg_1", "emgg_2"], 1000.0, "emg"), verbose=False)
+    out = drop_absent_lead(emg, LEAD2)
+    assert out.ch_names == ["emgg_1", "emgg_2"]
+    assert out is not emg
+
+
+def test_no_absent_lead_changes_nothing():
+    raw = _two_leads(bads=["lead1_c5"])
+    out = drop_absent_lead(raw, [])
+    assert out.ch_names == LEAD1 + LEAD2
+    assert out.info["bads"] == ["lead1_c5"]
+    assert out is not raw #a copy, like every other step
+
+
+def test_drop_absent_lead_leaves_its_input_alone():
+    raw = _two_leads()
+    drop_absent_lead(raw, LEAD2)
+    assert raw.ch_names == LEAD1 + LEAD2
+
+
+def test_a_recording_holding_only_the_absent_lead_raises():
+    #a stream with nothing but lead 2 in it shouldn't be loaded for a first-lead block
+    with pytest.raises(ValueError, match="nothing to keep"):
+        drop_absent_lead(_two_leads(), LEAD1 + LEAD2)
+
+
+#segment_block
+
+def test_one_lead_in_place_stimulates_lead1_and_leaves_out_lead2(tmp_path):
+    block = segment_block(_fake_block(tmp_path / "b.h5"), 1)
+    assert list(block) == ["streams", "leads", "stim_lead", "absent_channels", "segments", "rest"]
+    assert block["streams"] == {"ecos": "lfp", "emgg": "emg"}
+    assert block["leads"] == ["lead1"]
+    assert block["stim_lead"] == 1
+    assert block["absent_channels"] == LEAD2
+    assert list(block["segments"]) == ["stim2", "stim3", "stim4"]
+    #each window is the run's first pulse - 2 ms to its last pulse + 50 ms
+    expected = {"stim2": (30.00 - 0.002, 30.20 + 0.05, [0, 1, 2, 3, 4], "lead1_c2"),
+                "stim3": (35.20 - 0.002, 35.40 + 0.05, [5, 6, 7, 8, 9], "lead1_c3"),
+                "stim4": (40.40 - 0.002, 40.60 + 0.05, [10, 11, 12, 13, 14], "lead1_c4")}
+    for name, (t1, t2, pulses, contact) in expected.items():
+        segment = block["segments"][name]
+        assert list(segment) == ["name", "t1", "t2", "pulses", "stim_lead", "stim_contact"]
+        assert segment["name"] == name
+        assert segment["t1"] == pytest.approx(t1)
+        assert segment["t2"] == pytest.approx(t2)
+        assert list(segment["pulses"]) == pulses
+        assert segment["stim_lead"] == 1
+        assert segment["stim_contact"] == contact
+    #no impedance check: rest runs from 1 s in to 0.5 s before the first pulse (30 s)
+    assert block["rest"] == pytest.approx((1, 29.5))
+
+
+def test_two_leads_in_place_stimulates_lead2_and_keeps_both(tmp_path):
+    block = segment_block(_fake_block(tmp_path / "b.h5"), 2)
+    assert block["leads"] == ["lead1", "lead2"]
+    assert block["stim_lead"] == 2
+    assert block["absent_channels"] == []
+    assert [s["stim_contact"] for s in block["segments"].values()] == ["lead2_c2", "lead2_c3", "lead2_c4"]
+    assert [s["stim_lead"] for s in block["segments"].values()] == [2, 2, 2]
+
+
+#"@pytest.mark.parametrize" runs the test once for each value in the list
+@pytest.mark.parametrize("bad", [0, 3, -1, 1.5, "1", "2", None, float("nan")])
+def test_leads_in_place_other_than_1_or_2_raises(tmp_path, bad):
+    #0 and blank are what the block table holds for blocks with no lead in. "1" is how the csv module reads the cell
+    with pytest.raises(ValueError, match="It must be 1 or 2 leads"):
+        segment_block(_fake_block(tmp_path / "b.h5"), bad)
+
+
+def test_bad_leads_in_place_stops_before_the_file_is_read(tmp_path):
+    #no file at this path: a FileNotFoundError here would mean the file was opened first
+    with pytest.raises(ValueError, match="It must be 1 or 2 leads"):
+        segment_block(tmp_path / "not_there.h5", 0)
+
+
+def test_leads_in_place_read_by_pandas_or_numpy_works(tmp_path):
+    #pandas reads the block table's column as 1.0 and 2.0 because some rows are blank. "lead1.0_c2" would be the bug
+    path = _fake_block(tmp_path / "b.h5")
+    as_float = segment_block(path, 1.0)
+    assert as_float["stim_lead"] == 1 and isinstance(as_float["stim_lead"], int)
+    assert as_float["segments"]["stim2"]["stim_contact"] == "lead1_c2"
+    assert segment_block(path, np.float64(2.0))["segments"]["stim4"]["stim_contact"] == "lead2_c4"
+    assert segment_block(path, np.int64(2))["leads"] == ["lead1", "lead2"]
+
+
+def test_pulses_are_rows_of_the_stim_table_even_with_an_unconfirmed_pulse(tmp_path):
+    #pulse 0 is unconfirmed. If it were filtered out before the split, every row number after it would be one too low
+    #and stim2 would start at the second pulse (30.05 s)
+    confirmed = [0] + [1] * 14
+    block = segment_block(_fake_block(tmp_path / "b.h5", confirmed=confirmed), 1)
+    assert list(block["segments"]["stim2"]["pulses"]) == [0, 1, 2, 3, 4]
+    assert list(block["segments"]["stim3"]["pulses"]) == [5, 6, 7, 8, 9]
+    assert block["segments"]["stim2"]["t1"] == pytest.approx(30.00 - 0.002)
+
+
+def test_lone_first_pulse_is_in_no_segment_but_still_ends_rest(tmp_path):
+    #a lone pulse at 10 s, then the 3 runs from 30 s. stim2 starts at row 1, and rest ends 0.5 s before the lone pulse
+    times = np.concatenate([[10.0], _three_runs()])
+    block = segment_block(_fake_block(tmp_path / "b.h5", times=times), 1)
+    assert list(block["segments"]["stim2"]["pulses"]) == [1, 2, 3, 4, 5]
+    assert block["segments"]["stim2"]["t1"] == pytest.approx(30.00 - 0.002)
+    assert block["rest"] == pytest.approx((1, 9.5))
+
+
+def test_pulse_at_time_zero_is_taken_out_before_the_split(tmp_path):
+    #TDT's fake pulse at exactly 0 s, then the 3 runs from 30 s. Row numbers still count the fake pulse (row 0), so they
+    #stay rows of the stim table
+    times = np.concatenate([[0.0], _three_runs()])
+    block = segment_block(_fake_block(tmp_path / "b.h5", times=times), 1)
+    assert list(block["segments"]["stim2"]["pulses"]) == [1, 2, 3, 4, 5]
+    assert list(block["segments"]["stim4"]["pulses"]) == [11, 12, 13, 14, 15]
+    assert block["segments"]["stim2"]["t1"] == pytest.approx(30.00 - 0.002)
+    assert block["rest"] == pytest.approx((1, 29.5))
+
+
+def test_pulse_at_time_zero_does_not_use_up_the_lone_first_pulse_rule(tmp_path):
+    #0 s (fake), a lone pulse at 10 s, then runs at 20, 30 and 40 s. Without taking the fake pulse out first, the pause
+    #after the lone pulse would count as a cable move and the 30 and 40 s runs would both land in stim4
+    times = [0.0, 10.0, 20.0, 20.1, 30.0, 30.1, 40.0, 40.1]
+    block = segment_block(_fake_block(tmp_path / "b.h5", times=times), 1)
+    assert [list(s["pulses"]) for s in block["segments"].values()] == [[2, 3], [4, 5], [6, 7]]
+
+
+def test_rest_starts_9_s_after_the_last_check_on_any_amplifier(tmp_path):
+    #last check at 12 s, on the EMG amplifier: rest starts at 21 s and ends 0.5 s before the first pulse (30 s)
+    path = _fake_block(tmp_path / "b.h5", impedance={"ecos": [2.0, 10.0], "pz5_p2": [6.0, 12.0]})
+    assert segment_block(path, 1)["rest"] == pytest.approx((21.0, 29.5))
+
+
+def test_check_too_close_to_the_first_pulse_gives_no_rest(tmp_path):
+    #check at 20 s: rest could start at 29 s, but the first pulse (30 s) has to come more than 3 s after that
+    path = _fake_block(tmp_path / "b.h5", impedance={"ecos": [20.0]})
+    assert segment_block(path, 1)["rest"] is None
+
+
+def test_block_without_two_cable_moves_raises(tmp_path):
+    #one run only: no pause over 3 s, so the pulses can't be told apart by contact (split_by_stim_contact's error)
+    path = _fake_block(tmp_path / "b.h5", times=30.0 + np.arange(5) * 0.05)
+    with pytest.raises(ValueError, match="cable moves"):
+        segment_block(path, 1)
+
+
+def test_block_with_no_pulses_raises(tmp_path):
+    path = _fake_block(tmp_path / "b.h5", times=[])
+    with pytest.raises(ValueError, match="cable moves"):
+        segment_block(path, 1)
+
+
+def test_block_without_an_lfp_stream_raises(tmp_path):
+    path = _fake_block(tmp_path / "b.h5", streams=(("emgg", "emg"),))
+    with pytest.raises(ValueError, match="no lfp stream"):
+        segment_block(path, 1)
+
+
+PRACTICE_V7 = Path.home() / "Code/clean_dbs/clean_dbs_final/out_v7/uh3021/stage1/increment1_depth1.h5"
+
+
+@pytest.mark.skipif(not PRACTICE_V7.is_file(), reason="version 7 practice file not on this machine")
+def test_uh3021_increment1_depth1_gives_3_segments_with_the_right_stim_contacts():
+    #the plan's test line. Expected values read straight from the file's stim table with h5py (2026-12-03): 3060 pulses,
+    #pauses over 3 s after rows 1019 (21.2 s) and 2039 (14.1 s), first pulse at 68.32551936 s. Impedance checks at 2 and
+    #10 s (ECoG and DBS amplifier) and 6 and 12 s (EMG amplifier), so rest starts at 12 + 9 = 21 s. The contact names
+    #assume the cable went to 2, 3, then 4, which is what the block table lists for this block
+    block = segment_block(PRACTICE_V7, 1)
+    assert block["streams"] == {"ecos": "lfp", "emgg": "emg"}
+    assert block["stim_lead"] == 1
+    assert block["absent_channels"] == LEAD2
+    assert [s["stim_contact"] for s in block["segments"].values()] == ["lead1_c2", "lead1_c3", "lead1_c4"]
+    expected = {"stim2": (68.32351936, 103.89908288, 0, 1019),
+                "stim3": (125.02741696, 160.60298048, 1020, 2039),
+                "stim4": (174.69305536, 210.26861888, 2040, 3059)}
+    for name, (t1, t2, first, last) in expected.items():
+        segment = block["segments"][name]
+        assert segment["t1"] == pytest.approx(t1, abs=1e-9)
+        assert segment["t2"] == pytest.approx(t2, abs=1e-9)
+        assert np.array_equal(segment["pulses"], np.arange(first, last + 1)) #every row from first to last, in order
+    assert block["rest"] == pytest.approx((21.0, 67.82551936), abs=1e-9)
