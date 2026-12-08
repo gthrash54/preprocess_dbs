@@ -138,6 +138,40 @@ class WrongProfile(ErnaError):
     next_step = "use the step that fits this profile's block_split, or check which profile this recording belongs to"
 
 
+class NotInCaseTable(ErnaError):
+    """The block isn't listed once in the case tables' blocks.csv, or its study isn't listed once with a target for
+    each lead in place in cases.csv (pipeline.run_block)."""
+    code = "E106"
+    next_step = "add or fix the block's row in blocks.csv and its study's row in cases.csv (clean_dbs case tables)"
+
+
+class CaseNotSettled(ErnaError):
+    """The block's case-table status isn't "match": the lab sheet and the recording disagree ("conflict") or only the
+    sheet lists it ("sheet_only") (pipeline.run_block)."""
+    code = "E107"
+    next_step = "settle the row in the case tables; a rule for sheet_only and conflict rows is on Garrett's list"
+
+
+class StimContactsNotHandled(ErnaError):
+    """The block table's stim contacts aren't 2-3-4, the only order segment_block can split (pipeline.run_block)."""
+    code = "E108"
+    next_step = "wait for the stim-contact overrides (units U7 and U8), or check the block table's stim_contacts"
+
+
+class NotAnIncrementRun(ErnaError):
+    """The block's name isn't an increment run, or carries a do-not-use mark (pipeline.run_block)."""
+    code = "E109"
+    next_step = "run_block takes stage 1 increment blocks only; other protocols need their own path"
+
+
+class BlockNotLaidOut(ErnaError):
+    """segment_block couldn't lay the block out: fewer than 2 cable moves, no pulse table, no lfp stream, a broken
+    impedance or flag table (pipeline.run_block, from segment_block's ValueError)."""
+    code = "E110"
+    next_step = ("read the message: check the block's pulse table and pauses (is it really a 2-3-4 increment run?) "
+                 "and its streams in the cleaned file")
+
+
 #--- pulses and labels (E2xx) ---
 
 class PulseLabelMismatch(ErnaError):
@@ -210,6 +244,13 @@ class UnusableAverage(ErnaWarning):
 
 
 #--- de-artifacting (E5xx) ---
+
+class NoSinglePulse(ErnaError):
+    """A segment has no single-pulse average, which both artifact branches subtract or align to (pipeline.run_block)."""
+    code = "E502"
+    next_step = ("check the segment's pulse labels (block_labels) and the W401/W402 warnings: the singles may be "
+                 "unlabelled, or their average dropped")
+
 
 class RefractoryPairCount(ErnaError):
     """De-artifacting needs exactly one refractory pair (gap minus 0.1 ms under 0.4 ms, her isi) for its template."""

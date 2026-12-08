@@ -1,0 +1,165 @@
+import os
+import warnings
+import mne
+import numpy as np
+import pandas as pd
+import pytest
+from preprocess_dbs.testing import make_block, ERNA
+from preprocess_dbs.pipeline import run_block
+
+mne.set_log_level("ERROR")
+PAIRS = ["lead1_c3-lead1_c2", "lead1_c4-lead1_c3", "lead1_c2-lead1_c4", "lead1_c6-lead1_c5", "lead1_c7-lead1_c6",
+         "lead1_c5-lead1_c7", "lead1_c8-lead1_c567"]
+
+
+def _cases(folder, block="increment1_depth1", stim_contacts="2-3-4", status="match", target1="STN"):
+    #a case-table folder with the made-up block's rows, in clean_dbs's columns
+    folder.mkdir(exist_ok=True)
+    pd.DataFrame([{"study_id": "synthetic", "block": block, "stage": "stage1", "target": "STN", "leads_in_place": "1",
+                   "stim_contacts": stim_contacts, "status": status}]).to_csv(folder / "blocks.csv", index=False)
+    pd.DataFrame([{"study_id": "synthetic", "target1": target1, "target2": ""}]).to_csv(folder / "cases.csv",
+                                                                                       index=False)
+    return folder
+
+
+@pytest.fixture(scope="module")
+def made_up(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("block")
+    path = folder / "block.h5"
+    make_block(path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_block(path, _cases(folder / "cases"))
+    return path, result
+
+
+def test_the_made_up_block_runs_to_measures(made_up):
+    path, result = made_up
+    assert (result["status"], result["code"], result["reason"]) == ("done", None, "")
+    assert result["block"] == {"study_id": "synthetic", "block": "increment1_depth1", "stage": "stage1",
+                               "depth": "depth1", "increment": 1, "stim_lead": "lead1"}
+    assert set(result["segments"]) == {"stim2", "stim3", "stim4"}
+    measures = result["measures"]
+    #her 7 pairs less the ones that hold the segment's stim contact (dropped), both branches, every condition
+    for stim, segment in result["segments"].items():
+        contact = stim[-1]
+        kept = [p for p in PAIRS if f"_c{contact}" not in p.replace("c567", "")]
+        rows = measures[measures["stim_contact"] == stim]
+        for branch in ("deartifacted", "not_deartifacted"):
+            conditions = set(segment["cleaned"]["dbs_bipolar"][branch])
+            got = rows[rows["branch"] == branch]
+            #each condition once per kept pair, by name
+            assert sorted(zip(got["condition"], got["channel"])) == sorted((c, p) for c in conditions for p in kept), \
+                (stim, branch)
+    assert set(measures["target"]) == {"stn"} and measures["stimulating"].all()
+
+
+def test_the_single_pulse_erna_is_300_hz(made_up):
+    #the made-up ERNA rings at 300 Hz, weighted by contact (k / 8), so every one of her pairs carries it: each
+    #de-artifacted single measures that frequency, in every segment
+    path, result = made_up
+    m = result["measures"]
+    single = m[(m["branch"] == "deartifacted") & (m["condition"] == "single")]
+    assert len(single) == 3 * 5 and (single["reason"] == "").all()
+    assert np.allclose(single["freq"], ERNA["freq_hz"], rtol=0.03)
+
+
+@pytest.mark.parametrize("change, code", [
+    ({"block": "increment1_depth2"}, "E106"),
+    ({"status": "conflict"}, "E107"),
+    ({"status": "sheet_only"}, "E107"),
+    ({"stim_contacts": "2-4-3"}, "E108"),
+    ({"stim_contacts": ""}, "E108"),
+])
+def test_case_table_refusals_are_statuses(made_up, tmp_path, change, code):
+    path, _ = made_up
+    result = run_block(path, _cases(tmp_path / "cases", **change))
+    assert result["status"] == "refused" and result["code"] == code, result["reason"]
+    assert result["measures"].empty and result["segments"] == {}
+
+
+def _with_info(made_up, tmp_path, **attrs):
+    #a copy of the made-up file with its info attributes changed (block name, stage)
+    import shutil
+    import h5py
+    path = tmp_path / "copy.h5"
+    shutil.copy(made_up[0], path)
+    with h5py.File(path, "r+") as f:
+        f["info"].attrs.update(attrs)
+    return path
+
+
+@pytest.mark.parametrize("attrs, code", [
+    ({"block": "baseline"}, "E109"),
+    ({"block": "increment1_depth1_DNU"}, "E109"),
+    ({"stage": "stage2"}, "E105"),
+])
+def test_file_refusals_are_statuses(made_up, tmp_path, attrs, code):
+    result = run_block(_with_info(made_up, tmp_path, **attrs), _cases(tmp_path / "cases", block=attrs.get(
+        "block", "increment1_depth1")))
+    assert (result["status"], result["code"]) == ("refused", code), result["reason"]
+
+
+def test_a_block_listed_twice_is_refused(made_up, tmp_path):
+    folder = _cases(tmp_path / "cases")
+    blocks = pd.read_csv(folder / "blocks.csv")
+    pd.concat([blocks, blocks]).to_csv(folder / "blocks.csv", index=False)
+    assert run_block(made_up[0], folder)["code"] == "E106"
+
+
+def test_unknown_profile_raises(made_up, tmp_path):
+    from preprocess_dbs import errors
+    with pytest.raises(errors.UnknownProfile):
+        run_block(made_up[0], _cases(tmp_path / "cases"), profile="stage9")
+
+
+def test_no_single_is_refused_and_no_refractory_pair_is_partial(made_up, tmp_path, monkeypatch):
+    import preprocess_dbs.pipeline as pipeline
+    real = pipeline.average_conditions
+
+    def without(name):
+        def average(*args, **kwargs):
+            out = real(*args, **kwargs)
+            out["averages"]["dbs_bipolar"].pop(name)
+            return out
+        return average
+    cases = _cases(tmp_path / "cases")
+    monkeypatch.setattr(pipeline, "average_conditions", without("single"))
+    result = run_block(made_up[0], cases)
+    assert (result["status"], result["code"]) == ("refused", "E502")
+    monkeypatch.setattr(pipeline, "average_conditions", without("paired_0.45_1"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_block(made_up[0], cases)
+    #the raw branch still measured; the de-artifacted one is missing in every segment, and the reason says why
+    assert result["status"] == "partial" and result["reason"].count("[E501]") == 3
+    assert set(result["measures"]["branch"]) == {"not_deartifacted"}
+
+
+def test_blank_target_is_refused(made_up, tmp_path):
+    path, _ = made_up
+    result = run_block(path, _cases(tmp_path / "cases", target1=""))
+    assert (result["status"], result["code"]) == ("refused", "E106")
+
+
+def test_missing_case_table_raises(made_up, tmp_path):
+    path, _ = made_up
+    with pytest.raises(FileNotFoundError, match="blocks.csv"):
+        run_block(path, tmp_path)
+
+
+@pytest.mark.skipif(not os.environ.get("ERNA_FULL_BLOCK"), reason="takes about 2 minutes: set ERNA_FULL_BLOCK=1")
+def test_uh3021_increment1_depth1_runs(p1_h5):
+    #the real block, end to end: done, three segments, measure rows for both branches (41 conditions x 5 of her
+    #pairs per segment and branch: the pairs with the stim contact are gone). Counts only
+    import pathlib
+    cases = pathlib.Path.home() / "Code/erna_data/in/cases"
+    if not (cases / "blocks.csv").is_file():
+        pytest.skip("no case tables on this machine")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_block(p1_h5, cases)
+    assert result["status"] == "done", result["reason"]
+    assert set(result["segments"]) == {"stim2", "stim3", "stim4"}
+    assert set(result["measures"]["branch"]) == {"deartifacted", "not_deartifacted"}
+    assert len(result["measures"]) == 3 * 2 * 41 * 5
