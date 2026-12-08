@@ -18,43 +18,124 @@ from preprocess_dbs.emg import downsample_emg
 from preprocess_dbs import errors
 
 
-#PROFILES holds the settings each stage runs with. A profile is a dict, and a step reads its setting by name, e.g.
-#deartifact_segment(averages, fs, blank=profile["blank_template"])
-#What goes in a profile: a setting that differs between the stages, or one that answers an open question for Walker.
-#Sarah's other numbers (the 3 s cable-move pause, the pair lists, the 3 to 20 ms ERNA window ...) stay where they are,
-#as the default arguments of the functions that use them, each with her file and line. Writing them here too would
-#give two places to change
+#PROFILES holds the settings each stage runs with, one profile per family of recordings that is processed the same way.
+#A step reads its setting by name through setting(), e.g. deartifact_segment(averages, fs, blank=setting("stage1",
+#"blank_template")). setting() refuses a value that is REQUIRED, so a run stops instead of guessing
+#What goes in a profile: a setting that differs between the families, or one that answers an open question for Walker.
+#Sarah's other numbers (the 3 s cable-move pause, the 0.4 ms refractory isi, the smoothing windows ...) stay where they
+#are, as the default arguments of the functions that use them, each with her file and line. Writing them here too would
+#give two places to change. Where a profile value is also a function's default, a test checks that the two agree
 #There is no profile that reproduces her bugs. The toolbox runs the fixed version only, and the comparison with her
 #saved outputs recomputes her version outside the toolbox (decided 2026-11-25)
+#Every profile has the same settings (a test checks it). Three kinds of value:
+#   - a value: Sarah's method as her current code runs it, or a working answer listed in PROVISIONAL
+#   - None: this step doesn't happen in this family (no cable moves to split on, no template to blank)
+#   - REQUIRED: nobody has chosen this yet and there is no convention to fall back on. setting() raises
+#     errors.SettingNotChosen with what has to be decided
+
+
+class _Required:
+    #a marker value, like None, that means "not chosen yet". Its own class, so no real setting can ever be equal to it
+    def __repr__(self):
+        return "REQUIRED"
+
+
+REQUIRED = _Required()
+
 PROFILES = {
-    #stage 1: TDT recordings in surgery (the increment blocks)
+    #UH stage 1: TDT increment blocks in surgery. A pulse table with a count and a period per pulse, the cable moved by
+    #hand from contact 2 to 3 to 4 of the newest lead. Sarah's whole pipeline (preprocess, parse, deartifact,
+    #postprocess, her parameter script)
     "stage1": {
-        #where a post-processed waveform's time axis starts, in ms, with 0 at the artifact peak (erna.time_axis_ms' t0_ms).
-        #Nominal: her waveforms keep 98 samples before the peak, which is 2.007 ms at 48828.125 Hz
-        "t0_ms": -2.0,
+        "stream_types": ("lfp", "emg"), #the stream types read (block_streams): one lfp stream with both leads and both strips (ecos), and the EMG
+        "pulse_rows": "all", #which rows of the pulse table count: "all", "confirmed" (clean_dbs is sure) or "audited" (checked against the artifacts)
+        "labeller": "count_period", #names the pulses from each row's count and period (pulses.classify_pulses)
+        "block_split": "cable_moves", #pauses over 3 s split the block into stim2, stim3 and stim4 (segment.split_by_stim_contact)
+        "stim_site": "lead_contact", #contact 2, 3 or 4 of the newest lead, one per segment, dropped from the signal
+        "lead_layout": "1-3-3-1", #8 contacts: ring, 3 segments, 3 segments, ring
+        "pairs": "all_pairs", #her 21 bipolar pairs with the virtual rings, label A_B = A - B (rereference.all_pairs)
+        "t0_ms": -2.0, #where an epoch and a post-processed waveform start, in ms from the pulse (time 0 is the artifact peak after trimming)
+        "epoch_end": "next_pulse", #an epoch runs to 0.1 ms before the next pulse, a pair's to 0.2 ms before the pulse after it (epoch.condition_windows)
+        "average_baseline_ms": (4.0, 6.0), #the mean subtracted from each average, in ms from the epoch start (epoch.average_condition)
+        "artifact": "refractory_template", #Nakhmani's template from the single pulse and the refractory pair (deartifact.deartifact_segment)
         "blank_template": True, #flatten the start of the artifact template (deartifact_segment's blank). PROVISIONAL
-        "measure_branches": ("deartifacted", "not_deartifacted"), #which post-processed waveforms get ERNA measures. PROVISIONAL
+        "short_epochs": tuple(f"burst_{k}" for k in range(1, 10)), #conditions too short for her quadratic detrend (postprocess.choose_detrend)
+        "measure_window_ms": (3.0, 20.0), #where the ERNA is measured, in ms after time 0 (analyze_dbs.erna)
+        "measure_branches": ("deartifacted", "not_deartifacted"), #which post-processed waveforms get ERNA measures: both, as her current parameter script loops over (Q7, answered by her current code; June measured the de-artifacted only)
         "max_peaks": 8, #peaks stored per waveform (erna.erna_measures). PROVISIONAL
         "zscore_pre_ms": (-2, -1), #z-score baseline window before time 0 (erna.zscore_baselines' pre). PROVISIONAL
         "zscore_post_ms": 5, #z-score baseline window at the end: the last 5 ms (zscore_baselines' post_ms). PROVISIONAL
         "zscore_baseline_condition": "single", #the condition the baseline is measured on (zscore_baselines). PROVISIONAL
+        "row_keys": ("study_id", "depth", "stim_contact", "condition", "channel"), #what one row of the measure tables is keyed on (erna's column names)
+        "bad_channels": "lab_sheet", #do-not-use contacts from the lab's sheet, carried by clean_dbs as channel_dnu
     },
-    #stage 2: BrainVision recordings from externalized leads. The epoch start is the only stage 2 value set here so far.
-    #The stage 2 answers (z-score baseline, measure windows, polarity) aren't decided yet and get added as bv.py is
-    #written. Don't fill the gaps from stage 1: its -2 to -1 ms baseline window has no samples on an axis that starts at -1 ms
+    #stage 2: UH BrainVision recordings from externalized leads. One marker per pulse and nothing else. Her June stage 2
+    #code is the only reference, and it crashes (spec_stage2_bv.md, "MAT", "REF", "PAR" below are its files). Her
+    #labelling runs only on uh3 files (MAT:216): the UG ERP assay, BPP and the other BrainVision cohorts need their own
+    #rules. Her methods are named here even where the code isn't written yet; a step refuses a value it can't run.
+    #REQUIRED is left for what her code doesn't settle. Don't fill those from stage 1: its -2 to -1 ms baseline window
+    #has no samples on an axis that starts at -1 ms
     "stage2": {
+        "stream_types": ("lfp",), #the lead stream only
+        "pulse_rows": "confirmed", #UH and UG stage 2 pulses are confirmed by clean_dbs's rule for their sync code
+        "labeller": "dat_gaps", #her pattern rules on the gaps in the stimulator's .dat file (MAT:216-321). Not written: pulses.label_by_timing can't name bursts with probes or probe series
+        "block_split": None, #one stim contact per recording, nothing to split
+        "stim_site": "file_name", #the digits of the first number in the file name, one contact per digit (REF:57-60)
+        "lead_layout": "1-3-3-1",
+        "pairs": "stage2_pairs", #her 12 pairs with the opposite sign (2_3 = c2 - c3) plus a common average (GRR:8-89). Not written yet
         "t0_ms": -1.0, #her stage 2 epochs start 1 ms before the pulse (her dashboard's offset(1) = -1 ms)
+        "epoch_end": "next_onset_pairs_plus_50_ms", #to the next onset with no guard; a pair runs its gap + 50 ms whatever comes next (PAR:59-84)
+        "average_baseline_ms": "stage2_demean", #not a window: each epoch and the average lose their pre-TTL mean, then (pre-TTL mean + 3 x mean near the end) / 4 (PAR:104-127, 175-181)
+        "artifact": "pair_minus_single", #the pair with isi under 0.4 ms (0.3 ms) minus single, per polarity and amplitude, whole samples, subtracted over 0 to 0.3 ms only
+        "blank_template": None, #no stage 1 flattening (her stage 2 zeroes the template before the TTL instead)
+        "short_epochs": None, #stage 2 detrends only epochs over 5000 samples, by AIC (PAR:130-172), not stage 1's short-epoch list
+        "measure_window_ms": REQUIRED, #her peak script (from 2.8 ms to the epoch end) crashes; a working measure isn't chosen
+        "measure_branches": ("deartifacted",), #her peak script reads the de-artifacted averages
+        "max_peaks": 8, #PROVISIONAL, as stage 1
+        "zscore_pre_ms": REQUIRED,
+        "zscore_post_ms": REQUIRED,
+        "zscore_baseline_condition": REQUIRED,
+        "row_keys": ("study_id", "recording", "stim_contact", "polarity", "amplitude", "condition", "channel"),
+        "bad_channels": "lab_sheet",
+    },
+    #cortical stimulation on an ECoG strip, recorded on the STN lead (MOTIF and DLPFC). BrainVision with separate lead,
+    #ecog and emg streams. Theta-burst triplets: three pulses 20 ms apart every 200 ms, no single pulse, no pair.
+    #Sarah never ran these. The values are Garrett's written MOTIF rule (12-01, the RULE in his erna_search.py), each
+    #listed in PROVISIONAL, and REQUIRED where he has no rule
+    "cortical": {
+        "stream_types": ("lfp", "emg"), #separate lead and ecog streams (both lfp) and the EMG
+        "pulse_rows": "audited", #75 of 76 MOTIF files have only unconfirmed pulses. PROVISIONAL
+        "labeller": "trains", #a pulse's place in its group (groups split at 40 ms gaps, trains at 1 s; the probe is the last pulse, the next at least 50 ms later). PROVISIONAL
+        "block_split": None, #the 8 s pauses are gaps between trains, not cable moves
+        "stim_site": "case_row", #from the case row for recordings with no lab sheet (unit M4). Today only his run table has it, read from file names; no lead contact dropped
+        "lead_layout": "1-3-3-1", #PROVISIONAL: not confirmed for these leads
+        "pairs": "all_pairs", #PROVISIONAL
+        "t0_ms": -2.0, #PROVISIONAL
+        "epoch_end": "fixed_50_ms", #the probe (third pulse) from -2 to +50 ms. PROVISIONAL
+        "average_baseline_ms": (4.0, 6.0), #PROVISIONAL: average_condition's, as his search ran it
+        "artifact": "none", #no single and no refractory pair, so no template. Time 0 is the artifact peak 0 to 1 ms after the marker. PROVISIONAL
+        "blank_template": None,
+        "short_epochs": REQUIRED, #pulses 1 and 2 of a triplet (19.9 ms); their condition names come with the train labeller
+        "measure_window_ms": (3.0, 20.0), #PROVISIONAL
+        "measure_branches": ("not_deartifacted",),
+        "max_peaks": 8, #PROVISIONAL, as stage 1
+        "zscore_pre_ms": REQUIRED, #no single pulse to take a baseline from
+        "zscore_post_ms": REQUIRED,
+        "zscore_baseline_condition": REQUIRED,
+        "row_keys": ("study_id", "stage", "stim_site", "condition", "channel"), #PROVISIONAL
+        "bad_channels": "case_row", #dnu_list is "none" on all 93 files and there is no lab sheet: from the case row (unit M4), not written
     },
 }
 
 #PROVISIONAL marks every setting above that is a working answer to an open question, with the question it answers.
-#Walker reviews these with the release. A setting that isn't listed here is Sarah's method as her code runs it
+#Walker reviews these with the release. In stage 1 and stage 2 a setting that isn't listed here, and isn't None or
+#REQUIRED, is Sarah's method as her code runs it. In the cortical profile Sarah has no method: every value is Garrett's
+#MOTIF rule or a fact of how those files are laid out
 #The questions are written out in the toolboxes CLAUDE.md (Q1 to Q10) and in the notes for Walker
+_MOTIF_RULE = "Garrett's MOTIF rule (2026-12-01, RULE in his erna_search.py)"
 PROVISIONAL = {
     "stage1": {
         "blank_template": "Q1: is flattening the start of the template (about 0.5 to 0.7 ms) deliberate? Kept as hers (True) for now",
-        "measure_branches": "Q7: should the not-de-artifacted waveforms get ERNA measures too? She measures only the "
-                            "de-artifacted ones. Set to both for now, so nothing is lost whichever way he answers",
         "max_peaks": "Why only 4 peaks? (Walker notes, tied to Q8): she stores 4 latencies, 4 amplitudes and 3 intervals "
                      "per waveform. Up to 8, 8 and 7 are stored, and the first 4, 4 and 3 slots are the ones she stores",
         "zscore_pre_ms": "Q4: is her 1 ms window (-2 to -1 ms, ends not included) long enough to estimate noise? Kept",
@@ -62,7 +143,27 @@ PROVISIONAL = {
         "zscore_baseline_condition": "Q4: the baseline comes from single pulses only and is used for every condition. "
                                      "She computes one for each condition",
     },
-    "stage2": {}, #nothing decided yet
+    "stage2": {
+        "max_peaks": "Q8: 8 stored, as stage 1. Her stage 2 peak script writes extrema as rows and crashes, so it "
+                     "sets no count",
+    },
+    "cortical": {
+        "pulse_rows": f"{_MOTIF_RULE} accepts the unconfirmed markers. Here they must pass the pulse audit first (unit "
+                      "M1), which isn't written, so a run on this profile stops at the pulses",
+        "labeller": f"{_MOTIF_RULE}: the probe is the last pulse of a group, the next pulse at least 50 ms later. The "
+                    "train labeller (unit M2) isn't written, so a run stops at the labels",
+        "lead_layout": f"{_MOTIF_RULE} assumes 1-3-3-1. Not confirmed for these leads",
+        "pairs": f"{_MOTIF_RULE}: the lab's 21 pairs",
+        "t0_ms": f"{_MOTIF_RULE}: epochs from -2 ms",
+        "epoch_end": f"{_MOTIF_RULE}: epochs to +50 ms",
+        "average_baseline_ms": f"{_MOTIF_RULE}: average_condition's baseline, as his search ran it (Q6 applies too)",
+        "artifact": f"{_MOTIF_RULE}: no template (no single, no refractory pair). Time 0 is the artifact peak 0 to 1 ms "
+                    "after the marker",
+        "measure_window_ms": f"{_MOTIF_RULE}: Sarah's 3 to 20 ms, after the probe only",
+        "measure_branches": f"{_MOTIF_RULE}: postprocess_condition with deartifacted=False",
+        "max_peaks": "Q8: as stage 1 (8 stored, her 4 are the first slots)",
+        "row_keys": f"{_MOTIF_RULE} groups by participant, operative stage, site, signal family and pulse-group type",
+    },
 }
 
 #BUILT_IN lists the open questions whose working answer is built into a function, with no setting to change. They are
@@ -89,7 +190,43 @@ BUILT_IN = {
                      "taken as the stimulated one (pipeline.segment_block)",
     },
     "stage2": {}, #nothing built yet
+    "cortical": {}, #nothing built yet
 }
+
+
+def setting(profile: str, name: str):
+    """
+    One setting of one profile, for a step to run with: setting("stage1", "blank_template") gives True
+    Input:
+    profile: a key of PROFILES ("stage1", "stage2" or "cortical")
+    name: the setting, e.g. "t0_ms"
+    Returns: the value. None means the step doesn't happen in this family (no block split in stage 2)
+    Raises errors.UnknownProfile (E103) for a profile or setting that doesn't exist, errors.SettingNotChosen (E104) if
+        the value is REQUIRED: nobody has chosen it, and a run stops rather than invent one
+    """
+    if profile not in PROFILES:
+        raise errors.UnknownProfile(f"no profile named {profile!r} (the profiles: {', '.join(PROFILES)})")
+    if name not in PROFILES[profile]:
+        raise errors.UnknownProfile(f"the {profile} profile has no setting {name!r}")
+    value = PROFILES[profile][name]
+    #"is", not "==": REQUIRED is one object, and only that object means "not chosen"
+    if value is REQUIRED:
+        raise errors.SettingNotChosen(f"the {profile} profile's {name} hasn't been chosen yet")
+    return value
+
+
+def _confirmed_only(profile: str) -> bool:
+    #what the profile's pulse_rows means for stim_times and to_mne. "audited" waits for the pulse audit (unit M1)
+    rows = setting(profile, "pulse_rows")
+    #fails loudly on a typo: any other word read as "all" would let unconfirmed pulses in
+    if rows not in ("all", "confirmed", "audited"):
+        raise errors.UnknownProfile(f"the {profile} profile's pulse_rows is {rows!r}: it must be 'all', 'confirmed' "
+                                    "or 'audited'")
+    if rows == "audited":
+        raise errors.SettingNotChosen(f"the {profile} profile takes audited pulses, and the pulse audit isn't written "
+                                      "yet, so its unconfirmed pulses can't be checked",
+                                      next_step="wait for the pulse audit (unit M1), or run on confirmed pulses only")
+    return rows == "confirmed"
 
 
 def impedance_times(h5_path):
@@ -186,15 +323,16 @@ def drop_absent_lead(raw, absent_channels):
     return raw.copy().drop_channels(present)
 
 
-def segment_block(h5_path, leads_in_place):
+def segment_block(h5_path, leads_in_place, profile="stage1"):
     """
     Lays out one stage 1 increment block before any signal is loaded: which streams to read, which lead is stimulated,
     the three stim-contact segments, the rest window, and the channels to leave out. Sarah's preprocess.m up to where
     she cuts the data (preprocess.m:79-98 which leads exist, 228-243 which lead is stimulated, 248-249 and 361 the
     segments, 364-390 rest).
-    It trusts the caller on what kind of block this is. It assumes the cable went to contact 2, then 3, then 4 of the
-    stimulated lead, and it can't tell when that isn't so: any block with two pauses over 3 s (not counting one right
-    after the first pulse) comes back as stim2, stim3, stim4. Pass only increment blocks whose stim contacts in the
+    It refuses a profile with no cable moves and a pulse table without a group size per pulse (BrainVision), but
+    otherwise trusts the caller on what kind of block this is. It assumes the cable went to contact 2, then 3, then 4 of
+    the stimulated lead, and it can't tell when that isn't so: any TDT block with two pauses over 3 s (not counting one
+    right after the first pulse) comes back as stim2, stim3, stim4. Pass only increment blocks whose stim contacts in the
     block table are 2-3-4, until the overrides for the other blocks are written.
     A pulse logged at exactly t = 0 is taken out before the split, as she does (preprocess.m:216-221): TDT sometimes
     logs one there that isn't real.
@@ -203,6 +341,8 @@ def segment_block(h5_path, leads_in_place):
     leads_in_place: how many DBS leads were in the brain during this block, 1 or 2. It comes from the clean_dbs block
         table (blocks.csv, column leads_in_place). The caller reads it and passes it in as a number, so this toolbox
         doesn't need clean_dbs
+    profile: the PROFILES entry this block runs under (default "stage1"). Its block_split must be "cable_moves", and
+        its pulse_rows says which rows of the stim table count ("all" for stage 1, as she uses every pulse)
     Returns: a dict with
         "streams": {stream name: type} from block_streams, e.g. {"ecos": "lfp", "emgg": "emg"}
         "leads": the leads in place, written the way the rereference functions take them: ["lead1"] or ["lead1", "lead2"]
@@ -221,7 +361,10 @@ def segment_block(h5_path, leads_in_place):
                 mark_bad_stim_contact(raw, segment["name"], segment["stim_lead"]), on the lfp Raw of a stim segment
             "stim_contact": the stimulated contact's channel name, e.g. "lead1_c2"
         "rest": (t1, t2) of the rest window in s, or None if there isn't enough time before the first pulse
-    Raises ValueError if leads_in_place isn't 1 or 2. The errors of stim_times, split_by_stim_contact, rest_window,
+    Raises errors.WrongProfile (E105) for a profile whose block_split isn't "cable_moves" (stage 2 and cortical
+        stimulation have no cable moves to split on) and for a pulse table without a group size on every row (a
+        BrainVision file passed as stage 1), errors.UnknownProfile or SettingNotChosen from setting(),
+        ValueError if leads_in_place isn't 1 or 2. The errors of stim_times, split_by_stim_contact, rest_window,
         impedance_times and block_streams come through unchanged (no cleaned file, fewer than 2 cable moves, no lfp stream ...)
     Differences from Sarah's code:
         - which leads are kept comes from leads_in_place. She goes by the experiment's name: lead 2 exists only when
@@ -248,6 +391,14 @@ def segment_block(h5_path, leads_in_place):
     this function: its leads are externalized, with no cable moves to split on. Crosstalk and the other protocols
     aren't covered either, and nothing here stops one being passed in
     """
+    #0 the profile: only a family whose stim cable moves between contacts can be split this way. Checked first, so a
+    #cortical-stimulation recording can't come back as stim2, stim3 and stim4
+    split = setting(profile, "block_split")
+    if split != "cable_moves":
+        raise errors.WrongProfile(f"segment_block splits a block at cable moves, and the {profile} profile's block_split "
+                                  f"is {split!r}")
+    confirmed_only = _confirmed_only(profile)
+
     #1 which leads are in, and which one is stimulated
     #fails loudly: the block table has 0 or a blank for blocks with no lead in (microelectrode recording, baseline ...),
     #and those have no stim contacts to split by. Checked first, so a bad value stops before the file is read
@@ -263,9 +414,23 @@ def segment_block(h5_path, leads_in_place):
     absent_channels = [f"lead2_c{contact}" for contact in range(1, 9)] if leads_in_place == 1 else []
 
     #2 pulse times, split into one run per stim contact
-    #confirmed_only=False keeps every row of the stim table, so the row numbers in each segment are rows of that table
-    #and line up with its other columns. TDT pulses are all confirmed anyway, and Sarah uses every pulse too
+    #the profile's pulse_rows: stage 1 takes "all", which keeps every row of the stim table, so the row numbers in each
+    #segment are rows of that table and line up with its other columns. TDT pulses are all confirmed anyway, and Sarah
+    #uses every pulse too. A profile that takes only confirmed rows would need those rows mapped back (not needed yet)
+    if confirmed_only:
+        raise errors.WrongProfile(f"the {profile} profile keeps confirmed pulses only, and segment_block needs every "
+                                  "row of the stim table to number its segments")
     times = stim_times(h5_path, confirmed_only=False)
+    #the cable-move split is for TDT increment blocks, whose pulse table logs each pulse's group size (count). A
+    #BrainVision table has count -1 on every row: a cortical-stimulation file with two long pauses between trains would
+    #otherwise come back as stim2, stim3 and stim4
+    with h5py.File(h5_path, "r") as f:
+        counts = f["stim"]["count"][:] if "count" in f["stim"] else np.array([])
+    if len(times) and not (len(counts) == len(times) and np.all(counts >= 1)):
+        raise errors.WrongProfile(f"{Path(h5_path).name}'s pulse table has no group size (count) on "
+                                  f"{int(np.sum(counts < 1)) if len(counts) == len(times) else len(times)} of its "
+                                  f"{len(times)} rows, as a BrainVision recording's doesn't: it can't be split as a "
+                                  f"{profile} increment block")
     #TDT sometimes logs a pulse at exactly t = 0 that isn't real. Sarah removes it before she looks for pauses
     #(preprocess.m:216-221). skip is 1 when there is one, otherwise 0, and times[skip:] is the table without it
     skip = 1 if len(times) > 0 and times[0] == 0 else 0

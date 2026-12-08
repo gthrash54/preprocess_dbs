@@ -119,6 +119,25 @@ class UnknownBlockKind(ErnaError):
     next_step = "use kind='tdt_increment' or kind='brainvision'"
 
 
+class UnknownProfile(ErnaError):
+    """A profile or a setting asked for isn't in pipeline.PROFILES (pipeline.setting)."""
+    code = "E103"
+    next_step = "use one of the profiles and setting names in pipeline.PROFILES"
+
+
+class SettingNotChosen(ErnaError):
+    """A setting the run needs is REQUIRED in its profile: nobody has chosen it yet (pipeline.setting)."""
+    code = "E104"
+    next_step = ("choose the value with Garrett (and Walker, if it is a method question), write it into "
+                 "pipeline.PROFILES and mark it in PROVISIONAL")
+
+
+class WrongProfile(ErnaError):
+    """A step was asked to run on a profile it can't serve (pipeline.segment_block on a profile with no cable moves)."""
+    code = "E105"
+    next_step = "use the step that fits this profile's block_split, or check which profile this recording belongs to"
+
+
 #--- pulses and labels (E2xx) ---
 
 class PulseLabelMismatch(ErnaError):
