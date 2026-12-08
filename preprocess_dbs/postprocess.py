@@ -54,11 +54,20 @@ def trim_to_artifact(data,peaks,fs):
         output[ch] = trimmed_channels[ch][:shortest]
     return output
 
-def crop_and_demean(data,fs):
+def crop_and_demean(data, fs, crop_ms=None):
     """
-    Cuts the channels from -2 to 45 ms around the artifact peak, then subtracts each channel's level, the average of a
-    pre-artifact mean (m1, -2 to -1 ms) and a post-artifact mean (m2, about +1 ms to the end; with her indexing it
-    starts at +0.96 ms). Sarah's postprocess.m:570-579.
+    Cuts the end off each channel, then subtracts each channel's level, the average of a pre-artifact mean (m1, -2 to
+    -1 ms) and a post-artifact mean (m2, about +1 ms to the end; with her indexing it starts at +0.96 ms). Sarah's
+    postprocess.m:573-579 (current copy).
+    Where the signal ends (Garrett's choice, 2026-12-06): her current code keeps the whole response up to
+    round(0.4 ms * fs) samples (20 at 48.8 kHz) before the end of the trimmed epoch (current postprocess.m:573,
+    "trim 0.4ms off end (next pulse?)"). The epoch already stops 0.1 ms before the next pulse (0.2 ms for a pair), so
+    the signal ends about 0.5 ms (0.6 ms) before it. Her June copy cut at 45 ms after the artifact peak instead (June postprocess.m:571-574); crop_ms=45
+    gives that, to compare with her older files. Her saved uh3021 outputs came from the current rule (each of her DBS
+    bipolar outputs is 72 samples shorter than its de-artifacted average: her trim start, 52, then these 20).
+    Sample counts are rounded MATLAB's way, halves away from zero (at 6.25 kHz 0.4 ms is 2.5 samples: 3 are dropped).
+    m2 and the later steps' windows (the drift fit, the median baseline) run to the signal's own end, so they lengthen
+    with it: m2 covers the whole late response, not just the first 45 ms (Q6).
     Both windows skip the artifact itself but the artifact stays in the signal.
     The post-artifact window has ERNA in it because ERNA swings up and down, it mostly averages out to around zero.
     But its first, biggest swings don't fully cancel, so a big response nudges the level. Using only a late window
@@ -68,23 +77,40 @@ def crop_and_demean(data,fs):
     Input:
     data: the output of trim_to_artifact, channels x time, the artifact peak at sample 98 (time 0)
     fs: sampling freq in hz
+    crop_ms: None (the default) for her current rule, the last round(0.4 ms * fs) samples dropped. A number keeps -2 ms
+        to +crop_ms ms around the artifact peak (98 + round(crop_ms * fs / 1000) samples: 2295 for 45 at 48.8 kHz), or
+        all of the signal if it is shorter
     Return:
-    demeaned: a new array, channels x 2295 samples (-2 to +45 ms at 48.8 kHz; all of it if the signal is shorter), each
-        channel centered on its level. The input isn't changed
-    Raises ValueError if the signal is too short for m2 (146 samples or fewer), which would otherwise turn every value
-    into NaN.
+    demeaned: a new array, channels x the kept samples, each channel centered on its level. The input isn't changed
+    Raises ValueError if crop_ms isn't positive, if fs is below 1 kHz (m1's 1 ms would hold no whole sample), or if the
+    kept signal is too short for m2 (145 samples or fewer at 48.8 kHz, e.g. 165 or fewer in with the default rule),
+    which would otherwise turn every value into NaN.
     """
-    #45ms after the artifact plus 2ms before (2295 samples)
-    after = round(0.045*fs)
-    before = round(0.002*fs)
-    crop = data[:,:after+before]
+    #fail loudly: below 1 kHz, 1 ms rounds to 0 samples and m1 would be empty (NaN), and m2's start could count from
+    #the end. No recording in the lab's cohorts is that slow
+    if fs < 1000:
+        raise ValueError(f"fs = {fs} Hz is too low: the demean windows need at least 1 sample per ms")
+    #her MATLAB round (halves away from zero) for every sample count here, so a rate where a count lands on .5 still
+    #matches hers
+    before = _round_half_up(0.002*fs) #98 samples before the artifact peak
+    if crop_ms is None:
+        #her current rule: up to 0.4 ms before the end. max(..., 0): with fewer samples than that, keep none (a negative
+        #end would count from the end and keep almost everything); the length check below then stops it
+        end = max(data.shape[1] - _round_half_up(0.0004*fs), 0)
+    else:
+        #fail loudly: 0 or a negative crop_ms would keep only the 2 ms before the peak, or less
+        if crop_ms <= 0:
+            raise ValueError(f"crop_ms must be a positive number of ms after the artifact peak, got {crop_ms}")
+        end = _round_half_up(crop_ms/1000*fs) + before #her June rule with crop_ms=45: 2197 + 98 = 2295 samples
+    crop = data[:,:end]
     #fail loudly: with 145 samples or fewer, m2's window (from sample 145) is empty, its mean is NaN, and so is every
     #output value
-    if crop.shape[1] <= round(0.003*fs)-1:
+    m2_start = _round_half_up(0.003*fs)-1 #her sample round(3 ms * fs), counted from 1
+    if crop.shape[1] <= m2_start:
         raise ValueError(f"only {crop.shape[1]} samples: too short for the post-artifact window (sample "
-                         f"{round(0.003*fs)-1} on)")
-    m1 = np.mean(crop[:,:round(0.001*fs)], axis=1, keepdims=True) # the first 1ms slice(prestim baseline, -2->-1ms) because it is relatively quiet to demean
-    m2 = np.mean(crop[:,round(0.003*fs)-1:],axis=1, keepdims=True) # 1ms after artifact peak through +45ms
+                         f"{m2_start} on)")
+    m1 = np.mean(crop[:,:_round_half_up(0.001*fs)], axis=1, keepdims=True) # the first 1ms slice(prestim baseline, -2->-1ms) because it is relatively quiet to demean
+    m2 = np.mean(crop[:,m2_start:],axis=1, keepdims=True) # 1ms after artifact peak through the end
     demeaned = crop - ((m1+m2)/2)
     return demeaned
 
@@ -526,10 +552,11 @@ def postprocess_channel(signal, fs, condition, channel_type, deartifacted=True):
     return finished, choice
 
 
-def postprocess_condition(data, peaks, fs, condition, channel_types, deartifacted=True):
+def postprocess_condition(data, peaks, fs, condition, channel_types, deartifacted=True, crop_ms=None):
     """
     Sarah's per-condition post-processing for the DBS and ECoG rows of one condition's cleaned average
-    (postprocess.m:399-806): trim every channel to 2 ms before its artifact peak, crop to 45 ms after it and demean,
+    (postprocess.m:399-806): trim every channel to 2 ms before its artifact peak, drop the last 0.4 ms (or crop to
+    crop_ms after the peak) and demean,
     then for each channel detrend, smooth and subtract the median baseline (postprocess_channel).
     Not included here (callers or later steps handle them): EMG (pass DBS and ECoG rows only; an EMG row raises in
     detrend_channel), the rest data and its filtering, preparing not-de-artifacted pairs (Sarah subtracts the single
@@ -544,8 +571,10 @@ def postprocess_condition(data, peaks, fs, condition, channel_types, deartifacte
     condition: the condition's name, e.g. "single", "burst_3"
     channel_types: "dbs" or "ecog" for each row of data, in the same order
     deartifacted: True for de-artifacted data, False for the not-de-artifacted branch
-    Returns: the finished data (channels x up to 2295 samples at 48.8 kHz, the rounded artifact peak at sample 98 =
-    time 0; shorter if the input is shorter) and the detrend choice for each channel, in row order
+    crop_ms: where the signal ends, passed to crop_and_demean. None (default): her current rule, up to 0.4 ms before
+        the end. 45: her June rule, 45 ms after the artifact peak
+    Returns: the finished data (channels x the kept samples, the rounded artifact peak at sample 98 = time 0; e.g. 4906
+    for uh3021's single pulse, 2295 with crop_ms=45) and the detrend choice for each channel, in row order
     Raises ValueError if channel_types doesn't have one entry per row. That checks the count only; the caller has to
     keep the types in the same order as the rows.
     """
@@ -553,7 +582,7 @@ def postprocess_condition(data, peaks, fs, condition, channel_types, deartifacte
     if len(channel_types) != data.shape[0]:
         raise ValueError(f"{len(channel_types)} channel types for {data.shape[0]} channels")
     trimmed = trim_to_artifact(data, peaks, fs) #all channels at once: each starts 2 ms before its artifact peak
-    cropped = crop_and_demean(trimmed, fs) #all channels at once: 45 ms after the peak, demeaned
+    cropped = crop_and_demean(trimmed, fs, crop_ms) #all channels at once: the end dropped, demeaned
     finished = np.zeros_like(cropped)
     choices = []
     for ch in range(cropped.shape[0]): #then one channel at a time

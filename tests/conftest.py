@@ -7,6 +7,10 @@ from one setting, the ERNA_P1_H5 environment variable, so every machine can poin
 
 Without the variable the path is the desktop's clean_dbs output folder. A test that needs the file is skipped when
 the file isn't there.
+
+Sarah's saved outputs for that block (her stim2 parsed, de-artifacted and post-processed averages, and her artifact
+peak times) come the same way from ERNA_UH3021_REF, a folder holding increment1_depth1_stim2_reference.h5 and
+increment1_depth1_artifactPeakTimes.csv.
 """
 import os
 from pathlib import Path
@@ -23,3 +27,15 @@ def p1_h5():
     if not path.is_file():
         pytest.skip(f"uh3021 increment1_depth1 cleaned file not found at {path} (set ERNA_P1_H5)")
     return path
+
+
+DEFAULT_UH3021_REF = Path.home() / "Code/erna_data/in/reference/uh3021"
+
+
+@pytest.fixture(scope="session")
+def uh3021_reference():
+    """Folder of Sarah's uh3021 increment1 depth1 outputs; skips the test if it isn't on this machine."""
+    folder = Path(os.environ.get("ERNA_UH3021_REF", DEFAULT_UH3021_REF)).expanduser()
+    if not (folder / "increment1_depth1_stim2_reference.h5").is_file():
+        pytest.skip(f"Sarah's uh3021 reference outputs not found in {folder} (set ERNA_UH3021_REF)")
+    return folder
