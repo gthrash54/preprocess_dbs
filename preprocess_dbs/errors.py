@@ -113,6 +113,12 @@ class BlockNameUnreadable(ErnaError):
                  "depth in the case tables")
 
 
+class UnknownBlockKind(ErnaError):
+    """testing.make_block was asked for a kind of made-up block it doesn't make."""
+    code = "E102"
+    next_step = "use kind='tdt_increment' or kind='brainvision'"
+
+
 #--- pulses and labels (E2xx) ---
 
 class PulseLabelMismatch(ErnaError):
