@@ -216,3 +216,19 @@ class RefractoryPairCount(ErnaError):
     code = "E501"
     next_step = ("check this segment's pair conditions. With no refractory pair, only the not-de-artifacted branch can "
                  "run; with more than one, say which pair builds the template")
+
+
+class ChannelsLeftOut(ErnaWarning):
+    """Channels that are NaN or flat in a condition's average can't be aligned, trimmed or smoothed, so they are left
+    as NaN rows, each with a reason (pipeline.clean_conditions)."""
+    code = "W501"
+    next_step = ("check the channel's contacts in the raw data (a saturated, disconnected or shorted contact). The "
+                 "other channels are cleaned as usual")
+
+
+class ConditionLeftOut(ErnaWarning):
+    """A condition couldn't be post-processed as a whole (too short to trim or crop), so it is left out
+    (pipeline.clean_conditions)."""
+    code = "W502"
+    next_step = ("check the condition's epoch length (condition_windows) against the alignment window, the 2 ms trim "
+                 "and the demean windows, and any artifact peaks passed in for the trim")

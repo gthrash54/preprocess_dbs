@@ -169,7 +169,7 @@ def subtract_template(data,template, fs, single=None, gap_s=None):
     data[:,:n] = data[:,:n] - template[:,:n]
     return data, np.array(shifts), np.array(peaks)
 
-def deartifact_segment(averages, fs, blank=True):
+def deartifact_segment(averages, fs, blank=True, gaps=None):
     """
     Removes the stim artifact from every condition in one stim segment (e.g. stim2), leaving the brain response.
     Sarah's deartifact.m for one segment.
@@ -189,6 +189,9 @@ def deartifact_segment(averages, fs, blank=True):
     fs: sampling freq, usually 48.8 kHz
     blank: passed to blank_template. True (default) flattens the template's start as Sarah does (open question Q1);
         False skips it
+    gaps: optional {pair: gap in s}, measured from the pulse times (pipeline.pair_gaps). Used for the refractory test,
+        the template and each pair's shift. None (default): each pair's gap is read from its name (the logged period,
+        rounded to 0.01 ms). Sarah's code uses the measured isi of the condition's first pair (deartifact.m:148-150)
     Returns:
     cleaned: {condition: MNE Evoked} with the artifact removed, DBS and ECoG channels only. Same start time (-2 ms),
         pulse count (nave) and name (comment) as the input. Pairs are shorter by their gap, and their time 0 is the
@@ -197,18 +200,24 @@ def deartifact_segment(averages, fs, blank=True):
         counted from 0; Sarah's artifact_peak_frame counts from 1). Postprocess uses these to trim
     Raises errors.RefractoryPairCount (E501) if there isn't exactly one refractory pair.
     """
+    def gap_s(name):
+        #a pair's gap in s: measured when gaps is given, else from the name ("paired_0.45_1" -> 0.45 ms)
+        if gaps is not None:
+            if name not in gaps:
+                raise KeyError(f"no measured gap for {name}")
+            return gaps[name]
+        return float(name.split("_")[1]) / 1000
     # find the refractory pair
     refractory_pair = []
     for name in averages: #each conditions name ie single, paired_0.45_1
         if name.startswith("paired_"): # only pull pairs
-            gap = float(name.split("_")[1]) #"paired_0.45_1" into ['paired','0.45','1'] indexed to pull the gap 
-            if gap - 0.1 < 0.4: #sarah's isi used gap-0.1 as the isi, refractory if <0.4ms
+            if gap_s(name) * 1000 - 0.1 < 0.4: #sarah's isi used gap-0.1 as the isi, refractory if <0.4ms
                 refractory_pair.append(name) #keep its name
     if len(refractory_pair) != 1: # need exactly one to build the template
         raise errors.RefractoryPairCount(f"needs exactly one refractory pair (isi<0.4), found {refractory_pair}")
     # build the template from the refractory pair
     template_name = refractory_pair[0]
-    template_gap_s = (float(template_name.split("_")[1])/1000) #template gap in seconds 
+    template_gap_s = gap_s(template_name) #template gap in seconds
     picks = mne.pick_types(averages["single"].info, dbs=True, ecog=True, exclude=[])#pick the DBS and Ecog rows to clean
     single = averages["single"].data[picks] #the single-pulse average, DBS and ECoG rows only (channels x time)
     pair = averages[template_name].data[picks] #the refractory pair's average, same rows
@@ -227,8 +236,7 @@ def deartifact_segment(averages, fs, blank=True):
         data = evoked.data[picks] #this condition's DBS and ECoG rows
         if name.startswith("paired_"):
             #a pair: subtract_template also removes the single first and shifts back by this pair's own gap
-            gap_s = float(name.split("_")[1])/1000
-            clean, shifts, peak = subtract_template(data,template,fs=fs,single=single,gap_s=gap_s)
+            clean, shifts, peak = subtract_template(data,template,fs=fs,single=single,gap_s=gap_s(name))
         else:
             #single, bursts, probes: just line up with the template and subtract it
             clean, shifts, peak = subtract_template(data,template,fs=fs)

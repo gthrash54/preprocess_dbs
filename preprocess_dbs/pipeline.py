@@ -11,6 +11,8 @@ from preprocess_dbs.pulses import _pair_position
 from preprocess_dbs.epoch import average_segment
 from preprocess_dbs.deartifact import raw_template
 from preprocess_dbs.deartifact import _measure_shift
+from preprocess_dbs.deartifact import deartifact_segment
+from preprocess_dbs.postprocess import trim_to_artifact, crop_and_demean, postprocess_channel
 from preprocess_dbs import conditions
 from preprocess_dbs.segment import split_by_stim_contact
 from preprocess_dbs.segment import rest_window
@@ -820,3 +822,186 @@ def raw_conditions(averages: dict, gaps: dict, fs: float):
         peaks[name] = np.array([_measure_shift(row, row, fs)[1] for row in data])
     return conditions, peaks
 
+
+
+#the short epochs postprocess.choose_detrend gives her simpler detrend rule (it holds the list itself)
+_CHOOSE_DETREND_SHORT = tuple(f"burst_{k}" for k in range(1, 10))
+
+
+def _left_out_rows(averages: dict, names: list) -> dict:
+    """{channel: reason} for the DBS and ECoG rows that are NaN, infinite or flat in any condition's average"""
+    reasons = {}
+    for condition, evoked in averages.items():
+        data = evoked.copy().pick(names).data
+        for row, channel in zip(data, names):
+            if not np.all(np.isfinite(row)):
+                reasons.setdefault(channel, []).append(f"{condition} has NaN or infinite values")
+            elif np.ptp(row) == 0:
+                reasons.setdefault(channel, []).append(f"{condition} is flat")
+    return {channel: "; ".join(why) for channel, why in reasons.items()}
+
+
+def _finish_condition(data, peaks, fs, condition, types, deartifacted, crop_ms):
+    """
+    postprocess.postprocess_condition, one channel at a time inside a guard: a channel postprocess_channel refuses
+    (e.g. flat after the trim) becomes a NaN row with its reason instead of stopping the condition.
+    Returns: finished (channels x samples), choices (one per row, None for a NaN row), reasons {row index: reason}
+    Raises ValueError from trim_to_artifact or crop_and_demean, which concern the whole condition
+    """
+    cropped = crop_and_demean(trim_to_artifact(data, peaks, fs), fs, crop_ms)
+    finished = np.full_like(cropped, np.nan)
+    choices, reasons = [None] * len(cropped), {}
+    for row in range(len(cropped)):
+        try:
+            finished[row], choices[row] = postprocess_channel(cropped[row], fs, condition, types[row], deartifacted)
+        except ValueError as error:
+            reasons[row] = str(error)
+    return finished, choices, reasons
+
+
+def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stage1", peaks: dict | None = None,
+                     crop_ms: float | None = None) -> dict:
+    """
+    Sarah's deartifact.m and postprocess.m for one segment's averages from one output (e.g. dbs_bipolar): both of her
+    branches, each trimmed, cropped, demeaned, detrended (DBS), smoothed and baselined.
+    - deartifacted: deartifact.deartifact_segment (the refractory template subtracted from every condition), then every
+      condition is trimmed on the single pulse's artifact peaks (one trim reference per channel, notes_for_walker.md)
+    - not_deartifacted: raw_conditions (pairs minus the single, shifted back by their gap), each condition trimmed on
+      its own artifact peaks, with the raw branch's ARTIFACT window (postprocess.state_window)
+
+    Input:
+    averages: {condition: Evoked} for one output of one segment, from average_conditions(...)["averages"][output].
+        Only its DBS and ECoG rows are cleaned. EMG rows are left out (they stay in average_conditions' output)
+    gaps: {pair: gap in s} from pair_gaps for the same segment. Both branches use these measured gaps (the refractory
+        test, the template and every pair's shift), as Sarah uses each pair's measured isi
+    fs: sampling freq in Hz
+    profile: a PROFILES name. Its "artifact" must be "refractory_template" (stage 1) and its "short_epochs" the list
+        postprocess.choose_detrend holds; its "blank_template" is passed to deartifact_segment
+    peaks: None (default) for the peaks measured here. For a comparison with Sarah's saved files, {condition: one peak
+        per DBS/ECoG row, in averages' row order, counted from 0}, used to trim that condition in both branches as she
+        does (her artifactPeakTimes.csv counts from 1: subtract 1). Conditions missing from it use the measured peaks
+    crop_ms: passed to crop_and_demean. None: her current rule (to 0.4 ms before the end); 45: her June rule
+    Returns: {
+        "deartifacted": {condition: Evoked}, or None when the branch couldn't run,
+        "not_deartifacted": {condition: Evoked},
+            each Evoked holds every DBS and ECoG row of averages (left-out rows are NaN), time 0 at the rounded
+            artifact peak (tmin = -round(2 ms), -98 samples), nave and comment as the average's,
+        "peaks": {branch: {condition: one peak per row}}, the trim peaks used (NaN for a left-out row),
+        "detrend": {branch: {condition: [choice per row]}}: "none", "linear", "quadratic", or None for a NaN row,
+        "left_out": {branch: {condition: {channel: reason}}}, every NaN row and why,
+        "status": {branch: "ok", or why the branch didn't run or gave nothing (every condition or row left out)}
+    }
+    Warns ChannelsLeftOut (W501) for NaN rows and ConditionLeftOut (W502) for a condition that can't be aligned (shorter
+    than the 2 ms + 4.5 ms alignment window), trimmed or cropped. A segment without exactly one refractory pair (RefractoryPairCount, E501) gives "deartifacted": None and
+    the error's message as its status; the not-de-artifacted branch still runs.
+    Raises ValueError if averages has no "single", the single is too short to align, or a peaks entry has the wrong
+    length or a NaN/infinite value on a usable row; KeyError for a pair with no gap; WrongProfile (E105) for a profile
+    this can't run
+    Differences from Sarah's code:
+        - a channel that is NaN or flat in any condition is a NaN row in every condition, with its reason. Hers has no
+          check: NaN spreads or the run stops
+        - de-artifacted conditions are trimmed on the single pulse's peaks (hers: each condition's own, measured
+          before it was moved; notes_for_walker.md, post-processing)
+    """
+    if setting(profile, "artifact") != "refractory_template":
+        raise errors.WrongProfile(f"clean_conditions runs the refractory template only, and profile {profile!r} sets "
+                                  f"artifact = {setting(profile, 'artifact')!r}")
+    if tuple(setting(profile, "short_epochs")) != _CHOOSE_DETREND_SHORT:
+        raise errors.WrongProfile(f"profile {profile!r}'s short_epochs differ from the list postprocess.choose_detrend "
+                                  "holds; that list isn't an argument yet")
+    if "single" not in averages:
+        raise ValueError("clean_conditions needs the single-pulse average: both branches subtract or align to it")
+    for name in averages:
+        if name.startswith("paired_") and name not in gaps:
+            raise KeyError(f"no measured gap for {name}: pass pair_gaps for this segment")
+    #the alignment reads 4.5 ms from 1 sample before the stim (deartifact._measure_shift): a shorter condition can't
+    #be aligned or trimmed, and would stop the whole segment there. A pair is as long as the shorter of it and the
+    #single, less its gap, once the single is subtracted and it is shifted back
+    shortest = round(0.002 * fs) - 1 + round(0.0045 * fs)
+
+    def usable_length(name):
+        n = averages[name].data.shape[1]
+        if name.startswith("paired_"):
+            n = min(n, averages["single"].data.shape[1]) - round(gaps[name] * fs)
+        return n
+    too_short = [name for name in averages if usable_length(name) < shortest]
+    if "single" in too_short:
+        raise ValueError(f"the single-pulse average has {averages['single'].data.shape[1]} samples, fewer than the "
+                         f"{shortest} the alignment window needs")
+    if too_short:
+        errors.warn(errors.ConditionLeftOut, f"fewer than {shortest} samples (pairs: after the shift), too short to "
+                    f"align: {', '.join(too_short)}")
+        averages = {name: evoked for name, evoked in averages.items() if name not in too_short}
+    single = averages["single"]
+    picks = mne.pick_types(single.info, dbs=True, ecog=True, exclude=[])
+    names = [single.ch_names[i] for i in picks]
+    types = single.get_channel_types(picks=picks)
+    info = mne.pick_info(single.info, picks)
+    tmin = -round(0.002 * fs) / fs
+    out = {"deartifacted": None, "not_deartifacted": {}, "peaks": {}, "detrend": {}, "left_out": {}, "status": {}}
+
+    #rows that can't be aligned or smoothed: NaN rows in every condition, with a reason
+    left_out = _left_out_rows(averages, names)
+    keep = [i for i, name in enumerate(names) if name not in left_out]
+    if left_out:
+        errors.warn(errors.ChannelsLeftOut, "; ".join(f"{name}: {why}" for name, why in left_out.items()))
+    if not keep:
+        out["status"] = {branch: "no usable channel" for branch in ("deartifacted", "not_deartifacted")}
+        out["left_out"] = {branch: {name: dict(left_out) for name in averages}
+                           for branch in ("deartifacted", "not_deartifacted")}
+        return out
+    kept = {condition: evoked.copy().pick([names[i] for i in keep]) for condition, evoked in averages.items()}
+
+    #each branch's cleaned rows and their own peaks; a missing refractory pair stops only the de-artifacted branch
+    branches = {}
+    try:
+        branches["deartifacted"] = deartifact_segment(kept, fs, blank=setting(profile, "blank_template"), gaps=gaps)
+    except errors.RefractoryPairCount as error:
+        out["status"]["deartifacted"] = str(error)
+    branches["not_deartifacted"] = raw_conditions(kept, gaps, fs)
+
+    for branch, (cleaned, measured) in branches.items():
+        deartifacted = branch == "deartifacted"
+        out["status"][branch] = "ok"
+        finished_all, out["peaks"][branch], out["detrend"][branch], out["left_out"][branch] = {}, {}, {}, {}
+        for condition, evoked in cleaned.items():
+            if peaks is not None and condition in peaks:
+                trim = np.asarray(peaks[condition], dtype=float)
+                if trim.shape != (len(names),):
+                    raise ValueError(f"peaks[{condition!r}] has {trim.shape} values for {len(names)} DBS/ECoG rows")
+                trim = trim[keep]
+                if not np.isfinite(trim).all():
+                    raise ValueError(f"peaks[{condition!r}] has a NaN or infinite peak on a usable row")
+            else:
+                #de-artifacted: every condition on the single's peaks; not de-artifacted: each on its own
+                trim = measured["single" if deartifacted else condition]
+            try:
+                finished, choices, reasons = _finish_condition(evoked.data, trim, fs, condition,
+                                                               [types[i] for i in keep], deartifacted, crop_ms)
+            except ValueError as error:
+                errors.warn(errors.ConditionLeftOut, f"{branch} {condition}: {error}")
+                continue
+            #back to every DBS/ECoG row: left-out rows NaN, each with its reason
+            full = np.full((len(names), finished.shape[1]), np.nan)
+            full[keep] = finished
+            full_peaks = np.full(len(names), np.nan)
+            full_peaks[keep] = trim
+            full_choices = [None] * len(names)
+            why = dict(left_out)
+            for k, i in enumerate(keep):
+                full_choices[i] = choices[k]
+                if k in reasons:
+                    why[names[i]] = reasons[k]
+                    full_peaks[i] = np.nan #a NaN row has no peak, like the rows left out before
+            if len(why) > len(left_out):
+                errors.warn(errors.ChannelsLeftOut, f"{branch} {condition}: " +
+                            "; ".join(f"{name}: {r}" for name, r in why.items() if name not in left_out))
+            finished_all[condition] = mne.EvokedArray(full, info, tmin=tmin, nave=evoked.nave, comment=condition)
+            out["peaks"][branch][condition] = full_peaks
+            out["detrend"][branch][condition] = full_choices
+            out["left_out"][branch][condition] = why
+        out[branch] = finished_all
+        #"ok" only if something came out with at least one channel in it
+        if not any(np.isfinite(evoked.data).any() for evoked in finished_all.values()):
+            out["status"][branch] = "no condition could be post-processed"
+    return out
