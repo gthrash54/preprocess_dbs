@@ -1,0 +1,150 @@
+"""Error and warning types with a code, a plain message and a next step.
+
+A problem the toolbox reports to a person gets a code, so a summary, a log or a status table can count and look it up,
+and a next step, so the reader knows what to do. A code is fixed once given out: a code that changes meaning would make
+old logs lie. New problems get a code when they are written; older plain messages are converted as the units that use
+them are touched.
+
+    raise NoUsablePair("lead2 has no usable bipolar pair")
+    -> NoUsablePair: [E302] lead2 has no usable bipolar pair. Next step: check this lead's do-not-use contacts ...
+
+The errors are also ValueErrors and the warnings also UserWarnings, so code that already catches those keeps working.
+
+Codes by stage:
+    E1xx/W1xx  input files, streams, channels
+    E2xx/W2xx  pulses and labels
+    E3xx/W3xx  segments and rereferencing
+    E4xx/W4xx  epochs and averages
+    E5xx/W5xx  de-artifacting
+    E6xx/W6xx  post-processing
+    E7xx/W7xx  ERNA measures
+"""
+import re
+import warnings
+
+#every code given out, code -> the class that owns it. Filled in as each class below is defined
+CODES = {}
+
+
+def _register(cls):
+    #called for every subclass (see __init_subclass__ below). Fails loudly on a missing, badly shaped or reused code,
+    #so two problems can never share one code
+    code = cls.__dict__.get("code")
+    if code is None:
+        #a class without its own code is fine only as a base (ErnaError, ErnaWarning). One that would inherit a parent's
+        #code would report two different problems under one code
+        if getattr(cls, "code", None) is not None:
+            raise TypeError(f"{cls.__name__} inherits code {cls.code}: give it its own code")
+        return
+    prefix = "E" if issubclass(cls, ErnaError) else "W"
+    #[0-9] and not \d or str.isdigit, which also accept other digits such as superscripts
+    if not (isinstance(code, str) and re.fullmatch(f"{prefix}[0-9]{{3}}", code)):
+        raise TypeError(f"{cls.__name__}.code must look like {prefix}123, got {code!r}")
+    if code in CODES:
+        raise TypeError(f"code {code} is already used by {CODES[code].__name__}")
+    next_step = cls.__dict__.get("next_step")
+    if not (isinstance(next_step, str) and next_step.strip()):
+        raise TypeError(f"{cls.__name__} needs a next_step")
+    CODES[code] = cls
+
+
+class ErnaError(ValueError):
+    """
+    Base of the toolbox's errors. A subclass sets code ("E301") and next_step (what the reader should do), and is
+    raised with a plain message saying what is wrong in this case
+    Input:
+    message: what went wrong, in words a person can act on, e.g. "lead2 has no usable bipolar pair"
+    next_step: overrides the class's next step when this case needs a more specific one
+    The text shown is "[E301] <message>. Next step: <next step>"
+    """
+    code = None
+    next_step = None
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        _register(cls)
+
+    def __init__(self, message: str, next_step: str | None = None):
+        self.message = message.rstrip(".")
+        if next_step is not None:
+            self.next_step = next_step
+        super().__init__(f"[{self.code}] {self.message}. Next step: {self.next_step}")
+
+    def __reduce__(self):
+        #pickle (used to pass errors between processes, e.g. a pool of workers) rebuilds an exception from its args,
+        #which hold the finished text, so the code and next step would be added a second time. Rebuild it from the
+        #message and next step instead
+        return (self.__class__, (self.message, self.next_step))
+
+
+class ErnaWarning(UserWarning):
+    """
+    Base of the toolbox's warnings: a code ("W301") and a next step, like ErnaError. Raise one with warn() below
+    """
+    code = None
+    next_step = None
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        _register(cls)
+
+
+def warn(kind: type[ErnaWarning], message: str, next_step: str | None = None, stacklevel: int = 2) -> None:
+    """
+    Issues a coded warning: "[W301] <message>. Next step: <next step>"
+    Input:
+    kind: an ErnaWarning subclass, e.g. NoUsableEcog
+    message: what happened in this case
+    next_step: overrides the class's next step
+    stacklevel: as in warnings.warn; 2 points the warning at the caller of the function that calls warn
+    """
+    if not (isinstance(kind, type) and issubclass(kind, ErnaWarning) and CODES.get(kind.code) is kind):
+        raise TypeError(f"warn takes an ErnaWarning subclass with a code, got {kind!r}")
+    step = next_step if next_step is not None else kind.next_step
+    warnings.warn(f"[{kind.code}] {message.rstrip('.')}. Next step: {step}", kind, stacklevel=stacklevel + 1)
+
+
+#--- pulses and labels (E2xx) ---
+
+class PulseLabelMismatch(ErnaError):
+    """The labels don't line up one to one with the pulses marked in the signal (epoch.label_pulses)."""
+    code = "E201"
+    next_step = ("label the pulses from the same stim table to_mne read, with the same voice and confirmed_only "
+                 "setting, and the same segment rows")
+
+
+#--- segments and rereferencing (E3xx, W3xx) ---
+
+class LeadNotInLeads(ErnaError):
+    """The signal holds contacts of a lead that isn't in the leads list (pipeline.preprocess_segment)."""
+    code = "E301"
+    next_step = "remove a lead that isn't in place with drop_absent_lead, or add it to leads"
+
+
+class NoUsablePair(ErnaError):
+    """A lead has no bipolar pair left once do-not-use and stimulated contacts are out (pipeline.preprocess_segment)."""
+    code = "E302"
+    next_step = ("check this lead's do-not-use contacts in the lab's sheet. If they are right, this block gives no "
+                 "bipolar signal for this lead")
+
+
+class NoUsableEcog(ErnaWarning):
+    """No ECoG pair or strip is usable, so the segment has no ECoG output (pipeline.preprocess_segment)."""
+    code = "W301"
+    next_step = ("nothing, if no strip was placed: the ERNA measures use DBS only. If a strip was placed, check its "
+                 "do-not-use contacts")
+
+
+class NoUsableEmg(ErnaWarning):
+    """Every EMG channel is do-not-use, so the segment has no EMG output (pipeline.preprocess_segment)."""
+    code = "W302"
+    next_step = "nothing for the ERNA measures, which don't use EMG. Check the do-not-use sheet if EMG was expected"
+
+
+#--- de-artifacting (E5xx) ---
+
+class RefractoryPairCount(ErnaError):
+    """De-artifacting needs exactly one refractory pair (gap minus 0.1 ms under 0.4 ms, her isi) for its template."""
+    code = "E501"
+    next_step = ("check this segment's pair conditions. With no refractory pair, only the not-de-artifacted branch can "
+                 "run; with more than one, say which pair builds the template")
