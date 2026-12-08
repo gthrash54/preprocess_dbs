@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from preprocess_dbs.deartifact import deartifact_segment
 from preprocess_dbs.pipeline import (PROFILES, PROVISIONAL, BUILT_IN, impedance_times, block_streams, drop_absent_lead,
-                                     segment_block)
+                                     segment_block, preprocess_segment)
 
 
 def _three_runs(start=30.0):
@@ -376,3 +376,237 @@ def test_uh3021_increment1_depth1_gives_3_segments_with_the_right_stim_contacts(
         assert segment["t2"] == pytest.approx(t2, abs=1e-9)
         assert np.array_equal(segment["pulses"], np.arange(first, last + 1)) #every row from first to last, in order
     assert block["rest"] == pytest.approx((21.0, 67.82551936), abs=1e-9)
+
+
+#preprocess_segment. Every channel of the made-up segment is a multiple of shape = 1 + 2t + q, where q = tc^2 - mean(tc^2)
+#and tc is the time measured from the middle of the segment. On samples spread evenly around the middle, tc^2 is even and
+#tc odd, so q has no straight-line part at all, and the linear detrend removes 1 + 2t exactly and leaves q. So any
+#difference or average whose contact weights add up to w comes out as exactly w * q
+FS = 1000.0
+N = 1001 #an odd count, so the samples sit evenly around the middle one
+T = np.arange(N) / FS
+TC = T - T.mean()
+Q = TC**2 - np.mean(TC**2)
+SHAPE = 1 + 2 * T + Q
+
+
+def _segment_raw(leads=("lead1",), bads=("ecog_a4",), noisy=None, ecog=True):
+    #lead1_c<k> = k * shape, lead2_c<k> = (k + 10) * shape, ecog_a<k> = k * shape, ecog_p<k> = (k + 6) * shape, and a
+    #stim mark at 0.1 s. noisy: one channel replaced by large random noise, a contact that must not reach any output
+    names, types, rows = [], [], []
+    for n, lead in enumerate(leads):
+        for k in range(1, 9):
+            names.append(f"{lead}_c{k}")
+            types.append("dbs")
+            rows.append((k + 10 * n) * SHAPE)
+    if ecog:
+        for strip, offset in (("a", 0), ("p", 6)):
+            for k in range(1, 7):
+                names.append(f"ecog_{strip}{k}")
+                types.append("ecog")
+                rows.append((k + offset) * SHAPE)
+    data = np.array(rows)
+    if noisy is not None:
+        data[names.index(noisy)] = 1e3 * np.random.default_rng(0).standard_normal(N)
+    raw = mne.io.RawArray(data, mne.create_info(names, FS, types), verbose=False)
+    raw.info["bads"] = list(bads)
+    raw.set_annotations(mne.Annotations([0.1], [0.0], ["stim"]))
+    return raw
+
+
+def _emg_raw(fs=FS, n=N, bads=("emgg_3",)):
+    t = np.arange(n) / fs
+    tc = t - t.mean()
+    shape = 1 + 2 * t + tc**2 - np.mean(tc**2)
+    names = ["emgg_1", "emgg_2", "emgg_3"]
+    raw = mne.io.RawArray(np.array([k * shape for k in (1, 2, 3)]), mne.create_info(names, fs, "emg"), verbose=False)
+    raw.info["bads"] = list(bads)
+    return raw
+
+
+def _weights(out):
+    #each channel's weight w, read back from the data, which should be exactly w * q
+    data = out.get_data()
+    w = data @ Q / (Q @ Q)
+    assert np.allclose(data, np.outer(w, Q), atol=1e-9) #nothing left but q
+    return dict(zip(out.ch_names, w))
+
+
+STIM2 = {"name": "stim2", "stim_lead": 1}
+
+
+def test_preprocess_segment_stim2_gives_the_hand_worked_pairs():
+    #c2 is the stim contact, so the 4 pairs that use c2 and the 3 that use the c234 ring drop, leaving 14 of the 21.
+    #weight of A - B is A - B, and the c567 ring is 6 * shape
+    out = preprocess_segment(_segment_raw(noisy="lead1_c2"), STIM2, ["lead1"])
+    expected = {"lead1_c4-lead1_c3": 1, "lead1_c6-lead1_c5": 1, "lead1_c7-lead1_c6": 1, "lead1_c5-lead1_c7": -2,
+                "lead1_c6-lead1_c3": 3, "lead1_c7-lead1_c4": 3, "lead1_c8-lead1_c567": 2, "lead1_c567-lead1_c1": 5,
+                "lead1_c3-lead1_c1": 2, "lead1_c4-lead1_c1": 3, "lead1_c5-lead1_c1": 4, "lead1_c6-lead1_c1": 5,
+                "lead1_c7-lead1_c1": 6, "lead1_c8-lead1_c1": 7}
+    got = _weights(out["dbs_bipolar"])
+    assert got.keys() == expected.keys()
+    for name, w in expected.items():
+        assert got[name] == pytest.approx(w)
+
+
+def test_preprocess_segment_keeps_the_stim_contact_out_of_the_common_average():
+    #c2 holds noise 1000 times the signal. Usable contacts 1, 3-8 average to 34/7, so c<k>-avg = (k - 34/7) * q.
+    #Had c2 gone into the average, every channel would carry its noise and _weights would fail
+    out = preprocess_segment(_segment_raw(noisy="lead1_c2"), STIM2, ["lead1"])
+    got = _weights(out["dbs_commonavg"])
+    assert list(got) == [f"lead1_c{k}-avg" for k in (1, 3, 4, 5, 6, 7, 8)]
+    for k in (1, 3, 4, 5, 6, 7, 8):
+        assert got[f"lead1_c{k}-avg"] == pytest.approx(k - 34 / 7)
+
+
+def test_preprocess_segment_ecog_outputs_skip_the_bad_contact():
+    #ecog_a4 is do-not-use (as in uh3021): a4-a3 and a5-a4 drop, every other neighbour pair has weight 1. Strip a
+    #averages 1, 2, 3, 5, 6 (17/5), strip p averages 7 to 12 (9.5), each strip on its own
+    with pytest.warns(UserWarning, match="ecog_a4"):
+        out = preprocess_segment(_segment_raw(), STIM2, ["lead1"])
+    bipolar = _weights(out["ecog_bipolar"])
+    pairs = [("a", 2, 1), ("a", 3, 2), ("a", 6, 5)] + [("p", k + 1, k) for k in range(1, 6)]
+    assert sorted(bipolar) == sorted(f"ecog_{s}{a}-ecog_{s}{b}" for s, a, b in pairs)
+    assert all(w == pytest.approx(1) for w in bipolar.values())
+    average = _weights(out["ecog_commonavg"])
+    expected = {f"ecog_a{k}-avg": k - 17 / 5 for k in (1, 2, 3, 5, 6)}
+    expected.update({f"ecog_p{k}-avg": k + 6 - 9.5 for k in range(1, 7)})
+    assert average.keys() == expected.keys()
+    for name, w in expected.items():
+        assert average[name] == pytest.approx(w)
+
+
+def test_preprocess_segment_rest_keeps_every_contact():
+    #segment=None is the rest window: no stim contact, so all 21 pairs (c234 ring = 3 * shape) and all 8 averages (4.5)
+    out = preprocess_segment(_segment_raw(), None, ["lead1"])
+    bipolar = _weights(out["dbs_bipolar"])
+    assert len(bipolar) == 21
+    assert bipolar["lead1_c234-lead1_c1"] == pytest.approx(2)
+    assert bipolar["lead1_c567-lead1_c234"] == pytest.approx(3)
+    assert bipolar["lead1_c3-lead1_c2"] == pytest.approx(1)
+    average = _weights(out["dbs_commonavg"])
+    assert list(average) == [f"lead1_c{k}-avg" for k in range(1, 9)]
+    assert average["lead1_c1-avg"] == pytest.approx(1 - 4.5)
+
+
+def test_preprocess_segment_second_lead_stimulated():
+    #two leads in, stim3 on lead 2: lead 1 keeps all 21 pairs and 8 averages, lead 2 loses the 7 pairs with c3 or c234.
+    #lead2_c<k> = (k + 10) * shape, usable lead 2 contacts 11, 12, 14-18 average to 103/7. Lead 1 comes first
+    out = preprocess_segment(_segment_raw(leads=("lead1", "lead2"), noisy="lead2_c3"), {"name": "stim3", "stim_lead": 2},
+                             ["lead1", "lead2"])
+    bipolar = _weights(out["dbs_bipolar"])
+    assert sum(n.startswith("lead1") for n in bipolar) == 21
+    assert sum(n.startswith("lead2") for n in bipolar) == 14
+    assert not any("lead2_c3" in n or "lead2_c234" in n for n in bipolar)
+    average = _weights(out["dbs_commonavg"])
+    assert list(average) == ([f"lead1_c{k}-avg" for k in range(1, 9)]
+                             + [f"lead2_c{k}-avg" for k in (1, 2, 4, 5, 6, 7, 8)])
+    assert average["lead2_c1-avg"] == pytest.approx(11 - 103 / 7)
+    assert average["lead1_c1-avg"] == pytest.approx(1 - 4.5)
+
+
+def test_preprocess_segment_keeps_stim_marks_and_leaves_the_input_alone():
+    raw = _segment_raw()
+    out = preprocess_segment(raw, STIM2, ["lead1"])
+    assert raw.info["bads"] == ["ecog_a4"] #the stim contact was marked bad on a copy
+    assert raw.ch_names == _segment_raw().ch_names #no ring added to the caller's Raw
+    for key in ("dbs_bipolar", "dbs_commonavg", "ecog_bipolar", "ecog_commonavg"):
+        assert list(out[key].annotations.description) == ["stim"]
+        assert out[key].annotations.onset[0] == pytest.approx(0.1)
+
+
+def test_preprocess_segment_emg_drops_bad_channels_and_detrends():
+    #at 1 kHz nothing is resampled. emgg_3 is do-not-use and goes, as in hers (preprocess.m:181). emgg_k = k * shape
+    out = preprocess_segment(_segment_raw(), STIM2, ["lead1"], emg=_emg_raw())
+    assert out["emg"].info["sfreq"] == FS
+    got = _weights(out["emg"])
+    assert list(got) == ["emgg_1", "emgg_2"]
+    assert got["emgg_1"] == pytest.approx(1)
+    assert got["emgg_2"] == pytest.approx(2)
+    assert preprocess_segment(_segment_raw(), STIM2, ["lead1"])["emg"] is None #no EMG given, none returned
+
+
+def test_preprocess_segment_emg_resampled_then_detrended():
+    #TDT EMG at 24414.0625 Hz goes to 12.5 kHz first, then the detrend: the result has no straight-line part left
+    fs = 50e6 / 2048
+    out = preprocess_segment(_segment_raw(), STIM2, ["lead1"], emg=_emg_raw(fs=fs, n=int(fs)))["emg"]
+    assert out.info["sfreq"] == 12500
+    data = out.get_data()
+    t = out.times
+    line = np.vstack([np.ones_like(t), t]).T
+    coefficients, *_ = np.linalg.lstsq(line, data.T, rcond=None)
+    assert np.allclose(coefficients, 0, atol=1e-9)
+
+
+def test_preprocess_segment_all_emg_bad_gives_no_emg():
+    with pytest.warns(UserWarning, match="no usable EMG"):
+        out = preprocess_segment(_segment_raw(), STIM2, ["lead1"], emg=_emg_raw(bads=("emgg_1", "emgg_2", "emgg_3")))
+    assert out["emg"] is None
+
+
+def test_preprocess_segment_without_usable_ecog_keeps_the_dbs_outputs():
+    #every ECoG contact do-not-use (strip not placed): ECoG outputs are None with a warning, DBS outputs still come back
+    bads = [f"ecog_{s}{k}" for s in "ap" for k in range(1, 7)]
+    with pytest.warns(UserWarning, match="no ECoG bipolar"):
+        out = preprocess_segment(_segment_raw(bads=bads), STIM2, ["lead1"])
+    assert out["ecog_bipolar"] is None
+    assert out["ecog_commonavg"] is None
+    assert len(out["dbs_bipolar"].ch_names) == 14
+    #a rig with no ECoG at all is the same
+    with pytest.warns(UserWarning, match="no ECoG common average"):
+        out = preprocess_segment(_segment_raw(ecog=False, bads=()), STIM2, ["lead1"])
+    assert out["ecog_bipolar"] is None and out["ecog_commonavg"] is None
+
+
+def test_preprocess_segment_refuses_a_missing_stim_contact_and_a_lead_without_contacts():
+    raw = _segment_raw()
+    with pytest.raises(ValueError, match="no channel lead2_c2"):
+        preprocess_segment(raw, {"name": "stim2", "stim_lead": 2}, ["lead1"])
+    #all of lead 1 but c1 and c2 do-not-use: with c2 stimulated only c1 is left, so no pair and no average can be made
+    bads = [f"lead1_c{k}" for k in range(3, 9)]
+    with pytest.raises(ValueError, match="no usable pairs"):
+        preprocess_segment(_segment_raw(bads=bads), STIM2, ["lead1"])
+
+
+def test_uh3021_stim2_preprocess_segment(p1_h5):
+    #the first second of stim2 of the real block. Bads from the lab's sheet: ecog_a4 and emgg_3 (test_to_mne)
+    from preprocess_dbs.to_mne import to_mne
+    block = segment_block(p1_h5, 1)
+    segment = block["segments"]["stim2"]
+    t1 = segment["t1"]
+    raw = drop_absent_lead(to_mne(p1_h5, "ecos", t1, t1 + 1), block["absent_channels"])
+    emg = to_mne(p1_h5, "emgg", t1, t1 + 1)
+    out = preprocess_segment(raw, segment, block["leads"], emg=emg)
+    assert len(out["dbs_bipolar"].ch_names) == 14
+    assert out["dbs_commonavg"].ch_names == [f"lead1_c{k}-avg" for k in (1, 3, 4, 5, 6, 7, 8)]
+    assert len(out["ecog_bipolar"].ch_names) == 8 #3 on strip a (a4 bad), 5 on strip p
+    assert len(out["ecog_commonavg"].ch_names) == 11
+    assert out["emg"].ch_names == ["emgg_1", "emgg_2", "emgg_4"]
+    assert out["emg"].info["sfreq"] == 12207.03125 #recorded below 15 kHz, so not resampled (hers neither)
+    assert all(not name.startswith("lead2") for key in ("dbs_bipolar", "dbs_commonavg") for name in out[key].ch_names)
+
+
+def test_preprocess_segment_refuses_a_lead_left_out_of_leads():
+    #lead 2's contacts are in raw but not in leads: they would come out as single, unreferenced channels
+    raw = _segment_raw(leads=("lead1", "lead2"))
+    with pytest.raises(ValueError, match="lead2"):
+        preprocess_segment(raw, STIM2, ["lead1"])
+
+
+def test_preprocess_segment_refuses_a_lead_with_no_pair():
+    #lead 2 keeps only c4 and c5: two contacts make a common average, but none of the 21 pairs. Lead 1 has its pairs, so
+    #the pair step alone wouldn't notice that lead 2 has none
+    bads = ["ecog_a4"] + [f"lead2_c{k}" for k in (1, 2, 3, 6, 7, 8)]
+    with pytest.raises(ValueError, match="lead2 has no usable bipolar pair"):
+        preprocess_segment(_segment_raw(leads=("lead1", "lead2"), bads=bads), STIM2, ["lead1", "lead2"])
+
+
+def test_preprocess_segment_ecog_stops_on_an_unexpected_error(monkeypatch):
+    #only "nothing usable" becomes a warning and None. Any other ValueError from the ECoG step still stops the run
+    import preprocess_dbs.pipeline as pipeline
+
+    def broken(raw):
+        raise ValueError("Channel name ecog_a2-ecog_a1 already exists")
+    monkeypatch.setattr(pipeline, "ecog_common_average", broken)
+    with pytest.raises(ValueError, match="already exists"):
+        preprocess_segment(_segment_raw(), STIM2, ["lead1"])

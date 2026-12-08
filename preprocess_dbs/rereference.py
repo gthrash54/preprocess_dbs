@@ -68,6 +68,10 @@ def _bipolar(raw, prefixes, pairs):
         raise ValueError(f"no usable pairs for {prefixes}: each pair is missing from this recording or has a contact marked bad")
     #mne.set_bipolar_reference makes one new channel per pair, anode - cathode, named "anode-cathode" (e.g.
     #"lead1_c3-lead1_c2"), and by default removes the contacts it used. copy=True works on a copy, leaving raw unchanged
+    #drop the bad contacts first. MNE makes the pairs as a matrix times every input row, so a NaN or inf in a row that no
+    #pair uses would still spread into every pair (0 * NaN is NaN). drop_channels works in place, so on a copy
+    bad_contacts = [n for n in raw.info["bads"] if n.startswith(tuple(prefixes)) and n in raw.ch_names]
+    raw = raw.copy().drop_channels(bad_contacts) if bad_contacts else raw
     bip = mne.set_bipolar_reference(raw, anode, cathode, copy=True)
     #MNE only removes the contacts a pair used, so a contact no pair used (e.g. a bad one) would stay as a single channel;
     #the lab's bipolar output holds only pairs, so drop those. Other channels (EMG, the other modality) stay

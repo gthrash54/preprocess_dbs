@@ -1,11 +1,21 @@
 """Puts the stage 1 steps in order for one block, and holds the settings each stage runs with (PROFILES)."""
+import warnings # prints a warning without stopping the program
 import h5py # reads the cleaned .h5 files from clean_dbs
+import mne
 import numpy as np
 from pathlib import Path # Path objects handle file paths (check they exist, get the file name, ...)
 from preprocess_dbs.pulses import stim_times
 from preprocess_dbs.segment import split_by_stim_contact
 from preprocess_dbs.segment import rest_window
 from preprocess_dbs.segment import stim_contact
+from preprocess_dbs.segment import mark_bad_stim_contact
+from preprocess_dbs.segment import detrend_segment
+from preprocess_dbs.rereference import add_virtual_rings
+from preprocess_dbs.rereference import dbs_rereference
+from preprocess_dbs.rereference import common_average
+from preprocess_dbs.rereference import ecog_rereference
+from preprocess_dbs.rereference import ecog_common_average
+from preprocess_dbs.emg import downsample_emg
 
 
 #PROFILES holds the settings each stage runs with. A profile is a dict, and a step reads its setting by name, e.g.
@@ -277,3 +287,125 @@ def segment_block(h5_path, leads_in_place):
 
     return {"streams": streams, "leads": leads, "stim_lead": stim_lead, "absent_channels": absent_channels,
             "segments": segments, "rest": rest}
+
+
+#the starts of the two "nothing usable" errors: rereference._bipolar's and ecog_common_average's
+_NO_USABLE_ECOG = ("no usable pairs", "no ECoG strip has 2 usable contacts")
+
+
+def _ecog_or_none(make, raw: mne.io.BaseRaw, what: str) -> mne.io.BaseRaw | None:
+    #runs one ECoG rereference. The ECoG functions raise ValueError when no pair or strip is usable (every contact
+    #do-not-use, or no strip at all). ECoG isn't used for the ERNA measures, so that costs the ECoG output only, with a
+    #warning, and the block's DBS outputs still come back. Any other error, even another ValueError, still stops the run
+    try:
+        return make(raw)
+    except ValueError as error:
+        #str.startswith takes a tuple and is True if the text starts with any of them. "raise" with nothing after it
+        #passes the same error on unchanged
+        if not str(error).startswith(_NO_USABLE_ECOG):
+            raise
+        warnings.warn(f"no {what} for this segment: {error}")
+        return None
+
+
+def _usable_emg(emg: mne.io.BaseRaw) -> mne.io.BaseRaw | None:
+    #her code removes do-not-use EMG channels before anything else (preprocess.m:181-192). With none left there is no EMG
+    #output, with a warning, as for ECoG: the ERNA measures don't use EMG
+    usable = [name for name in emg.ch_names if name not in emg.info["bads"]]
+    if not usable:
+        warnings.warn(f"no usable EMG for this segment: every channel is do-not-use ({emg.ch_names})")
+        return None
+    return emg.copy().pick(usable)
+
+
+def preprocess_segment(raw: mne.io.BaseRaw, segment: dict | None, leads: list[str],
+                       emg: mne.io.BaseRaw | None = None) -> dict:
+    """
+    Turns one segment's signal into the versions Sarah saves, each detrended: DBS bipolar pairs, DBS common average,
+    ECoG bipolar pairs, ECoG common average and EMG. The steps of her preprocess.m after the cut, in her order: drop the
+    stim contact (preprocess.m:228-243), rereference (get_rereference.m, called from preprocess.m:650-718), resample the
+    EMG to 12.5 kHz if it is above 15 kHz (preprocess.m:786-823), then a linear detrend of each whole segment and
+    stream (preprocess.m:828-846).
+    Input:
+    raw: the segment's lfp Raw (the "ecos" stream for TDT), loaded with to_mne over (segment["t1"], segment["t2"]),
+        with the absent lead already removed by drop_absent_lead and do-not-use contacts in raw.info["bads"]
+    segment: one segment dict from segment_block, e.g. block["segments"]["stim2"]. Its stim contact is marked bad first.
+        None for the rest window: rest has no stim contact and keeps every contact, as hers does
+    leads: the leads in place, block["leads"] from segment_block, e.g. ["lead1"]
+    emg: the same window's EMG Raw (the "emgg" stream for TDT) from to_mne, do-not-use channels in its info["bads"].
+        Optional: None gives no EMG output
+    Returns: a dict of five Raws, each with the segment's "stim" marks and each linearly detrended:
+        "dbs_bipolar": the usable pairs of her 21 (rereference.all_pairs), lead<N>_cA-lead<N>_cB = A - B. A pair with
+            a bad contact is skipped with a warning, so stim2 on one lead gives 14 (the 7 using c2 or the c234 ring drop)
+        "dbs_commonavg": lead<N>_c<k>-avg for every usable contact, one lead after the other
+        "ecog_bipolar": neighbouring usable contacts on each strip, ecog_a2-ecog_a1 and so on, or None
+        "ecog_commonavg": ecog_<strip><k>-avg per usable contact, averaged within its strip, or None
+        "emg": the usable EMG channels (do-not-use ones removed, as hers does at preprocess.m:181-192), not rereferenced,
+            resampled to 12.5 kHz when recorded above 15 kHz (downsample_emg), or None
+        The ECoG entries are None, with a warning, when no ECoG pair or strip is usable (a strip not placed, a rig
+        without ECoG). The EMG entry is None, with a warning, when every EMG channel is do-not-use. Neither is used for
+        the ERNA measures, so the DBS outputs still come back
+    Raises ValueError if raw holds lead contacts of a lead not in leads (they would pass through unreferenced), if a
+        lead has no usable pair, or (from the functions it calls) if the segment's stim contact isn't in raw or a lead
+        has fewer than 2 usable contacts. These stop the block, because the ERNA measures need the DBS outputs
+    Differences from Sarah's code:
+        - the stim contact is found by name, not by row position (see mark_bad_stim_contact)
+        - the ECoG common average is computed. Hers never is: the check at preprocess.m:693 is always false (bug B6)
+        - an ECoG pair across a bad middle contact is skipped. Hers pairs the neighbours on either side (see
+          ecog_rereference)
+        - with no usable ECoG pair on a strip, she removes that strip's empty output, but for the posterior strip she
+          writes the posterior fields over the anterior ones (preprocess.m:689, "ecog.anterior =
+          rmfield(ecog.posterior, 'bipolar')"; the same slip at 702 sits in the common average that never runs). Here
+          each output keeps every strip that worked
+        - EMG above 15 kHz is resampled from its true rate by MNE's polyphase method. Hers resamples from the rate
+          rounded to a whole number (preprocess.m:118, 811) with MATLAB's resample, so the samples differ slightly. No
+          UH stage 1 EMG seen so far is above 15 kHz (uh3021: 12207.03 Hz), so none is resampled there
+    Run on real data: uh3021 increment1 depth1, stim2, stim3, stim4 and rest (UH stage 1, TDT, one lead in). Not run
+    on a block with two leads in (tested on made-up data only) or on any other cohort. Stage 2 (BrainVision: UG,
+    MOTIF, DLPFC) doesn't use it: no ECoG, no cable moves, and its own rereference (bv_rereference)
+    """
+    #0 every lead contact in raw must belong to a lead in leads: one that doesn't would come out of the pair step as a
+    #single, unreferenced channel. A set comprehension collects each such contact's lead once ("lead2" from "lead2_c3")
+    others = {name.split("_")[0] for name, kind in zip(raw.ch_names, raw.get_channel_types())
+              if kind == "dbs" and not name.startswith(tuple(f"{lead}_c" for lead in leads))}
+    if others:
+        raise ValueError(f"raw holds contacts of {sorted(others)}, which isn't in leads={leads}. Remove a lead that isn't "
+                         "in place with drop_absent_lead, or add it to leads")
+
+    #1 the stim contact is unplugged from the amplifier while it stimulates, so it reads nearly flat. Marking it bad keeps
+    #it out of every pair, ring and average below. "is not None" is the way to test for None (rest has no stim contact)
+    if segment is not None:
+        raw = mark_bad_stim_contact(raw, segment["name"], segment["stim_lead"])
+    #the rings (c234, c567: mean of the 3 segments at one level) are made only when all 3 are usable, so in a stim
+    #segment c234 is never made. Every function here returns a copy, so the result is saved back into raw each time
+    raw = add_virtual_rings(raw, leads)
+
+    #2 DBS. dbs_rereference leaves the ECoG contacts in as single channels, so .pick("dbs") keeps only the DBS pairs
+    dbs_bipolar = dbs_rereference(raw, leads).pick("dbs")
+    #dbs_rereference stops only when no lead has a pair. With two leads, one can still have none (only c4 and c5 usable
+    #make no pair of the 21), so check each lead
+    for lead in leads:
+        if not any(name.startswith(f"{lead}_c") for name in dbs_bipolar.ch_names):
+            raise ValueError(f"{lead} has no usable bipolar pair: too many of its contacts are do-not-use or stimulated")
+    #common_average does one lead at a time. With two leads, add_channels puts the second lead's channels after the
+    #first's (it changes averages[0] in place and also returns it)
+    averages = [common_average(raw, lead) for lead in leads]
+    dbs_commonavg = averages[0].add_channels(averages[1:]) if len(averages) > 1 else averages[0]
+
+    #3 ECoG, the same way. lambda r: ... is a tiny unnamed function, so _ecog_or_none can call the step itself
+    ecog_bipolar = _ecog_or_none(lambda r: ecog_rereference(r).pick("ecog"), raw, "ECoG bipolar")
+    ecog_commonavg = _ecog_or_none(ecog_common_average, raw, "ECoG common average")
+
+    #4 EMG: no rereference. Do-not-use channels out, then down to 12.5 kHz if it was recorded above 15 kHz, in her order
+    #(resample, then detrend)
+    emg_out = None
+    if emg is not None:
+        emg_out = _usable_emg(emg)
+        if emg_out is not None:
+            emg_out = downsample_emg(emg_out)
+
+    #5 detrend each output on its own, as she does after rereferencing. A dict comprehension builds the result in one
+    #line: the same key, and the detrended Raw (or None if there was none)
+    outputs = {"dbs_bipolar": dbs_bipolar, "dbs_commonavg": dbs_commonavg,
+               "ecog_bipolar": ecog_bipolar, "ecog_commonavg": ecog_commonavg, "emg": emg_out}
+    return {key: (None if out is None else detrend_segment(out)) for key, out in outputs.items()}

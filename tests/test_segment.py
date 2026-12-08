@@ -152,6 +152,17 @@ def test_detrend_removes_each_channels_own_line():
     assert np.allclose(out[0], expected) and np.allclose(out[1], expected) #both slopes gone, the sine kept
 
 
+def test_detrend_works_on_emg_and_bad_channels():
+    #MNE leaves EMG out of its default "data" channels, so an EMG Raw once stopped with "yielded no channels". She
+    #detrends every stream, EMG included, and a channel marked bad is detrended like the rest
+    raw, t, sine = _drifting()
+    raw.set_channel_types({"lead1_c2": "emg", "lead1_c3": "emg"})
+    raw.info["bads"] = ["lead1_c3"]
+    out = detrend_segment(raw).get_data()
+    expected = sine - np.polyval(np.polyfit(t, sine, 1), t)
+    assert np.allclose(out[0], expected) and np.allclose(out[1], expected)
+
+
 def test_detrend_twice_is_the_same_as_once():
     #once the line is gone there's no line left to remove: detrending again changes nothing
     raw, _, _ = _drifting()
