@@ -1,6 +1,5 @@
 import inspect
 import re
-from pathlib import Path
 import h5py
 import mne
 import numpy as np
@@ -358,16 +357,12 @@ def test_block_without_an_lfp_stream_raises(tmp_path):
         segment_block(path, 1)
 
 
-PRACTICE_V7 = Path.home() / "Code/clean_dbs/clean_dbs_final/out_v7/uh3021/stage1/increment1_depth1.h5"
-
-
-@pytest.mark.skipif(not PRACTICE_V7.is_file(), reason="version 7 practice file not on this machine")
-def test_uh3021_increment1_depth1_gives_3_segments_with_the_right_stim_contacts():
+def test_uh3021_increment1_depth1_gives_3_segments_with_the_right_stim_contacts(p1_h5):
     #the plan's test line. Expected values read straight from the file's stim table with h5py (2026-12-03): 3060 pulses,
     #pauses over 3 s after rows 1019 (21.2 s) and 2039 (14.1 s), first pulse at 68.32551936 s. Impedance checks at 2 and
     #10 s (ECoG and DBS amplifier) and 6 and 12 s (EMG amplifier), so rest starts at 12 + 9 = 21 s. The contact names
     #assume the cable went to 2, 3, then 4, which is what the block table lists for this block
-    block = segment_block(PRACTICE_V7, 1)
+    block = segment_block(p1_h5, 1)
     assert block["streams"] == {"ecos": "lfp", "emgg": "emg"}
     assert block["stim_lead"] == 1
     assert block["absent_channels"] == LEAD2
