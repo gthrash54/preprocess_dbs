@@ -53,3 +53,21 @@ def cases_dir():
     if not (folder / "blocks.csv").is_file():
         pytest.skip(f"case tables not found in {folder} (set ERNA_CASES)")
     return folder
+
+
+@pytest.fixture(scope="session")
+def p1_stim2(p1_h5):
+    """uh3021 increment1 depth1 stim2 through the steps before averaging, DBS outputs only, computed once per run (it
+    takes about 15 s): (segment, outputs, times, labels)"""
+    import warnings
+    from preprocess_dbs.pipeline import segment_block, drop_absent_lead, preprocess_segment, block_labels
+    from preprocess_dbs.to_mne import to_mne
+    block = segment_block(p1_h5, 1)
+    segment = block["segments"]["stim2"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        raw = drop_absent_lead(to_mne(p1_h5, "ecos", segment["t1"], segment["t2"]), block["absent_channels"])
+        outputs = preprocess_segment(raw, segment, block["leads"])
+        times, labels = block_labels(p1_h5)
+    outputs = {name: outputs[name] for name in ("dbs_bipolar", "dbs_commonavg")}
+    return segment, outputs, times, labels
