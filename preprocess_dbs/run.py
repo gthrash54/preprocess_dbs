@@ -177,6 +177,7 @@ def run_one(input_path, cases_dir, out_dir, crop_ms=None, force=False, code=None
     """
     start = time.time()
     code = code or code_state()
+    out_dir = Path(out_dir).resolve() #the report's output is absolute, so it can be found from any folder
     row = {"input": str(input_path), "output": "", "status": "crashed", "code": "", "reason": "", "seconds": 0.0}
     try:
         with warnings.catch_warnings(record=True):
@@ -228,6 +229,7 @@ def colliding_outputs(paths, out_dir, others=()) -> dict:
         is run, so neither overwrites the other (rename or drop one in the list)
     """
     from preprocess_dbs.check import recording_facts, file_kind
+    out_dir = Path(out_dir).resolve() #as run_one, so the collision rows name the same absolute outputs
     where = {}
     pool = [str(p) for p in others] or [str(p) for p in paths]
     pool += [str(p) for p in paths if str(p) not in set(pool)] #paths missing from others still count

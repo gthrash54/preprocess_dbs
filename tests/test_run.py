@@ -208,6 +208,13 @@ def test_a_manifest_run_refuses_a_dirty_checkout(block, tmp_path, monkeypatch):
     assert read_block(tmp_path / "out" / "synthetic" / "stage1" / "increment1_depth1.h5")["provenance"]["release"] == "dirty"
 
 
+def test_reports_name_absolute_outputs(block, tmp_path, monkeypatch):
+    #a relative --out still gives an absolute output in the report, so collecting it works from any folder
+    monkeypatch.chdir(tmp_path)
+    row = run_one(block, _cases(tmp_path / "cases"), "out", code=CODE)
+    assert row["output"] == str(tmp_path / "out" / "synthetic" / "stage1" / "increment1_depth1.h5")
+
+
 def test_run_needs_files_or_a_manifest(tmp_path):
     with pytest.raises(SystemExit):
         main(["run", "--out", str(tmp_path)])
