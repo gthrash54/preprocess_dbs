@@ -143,11 +143,11 @@ def test_reader_refuses_another_version_and_other_files(written, tmp_path):
     other.write_bytes(out.read_bytes())
     with h5py.File(other, "r+") as f:
         f.attrs["block_file_version"] = BLOCK_FILE_VERSION + 1
-    with pytest.raises(ValueError, match="knows 1 only"):
+    with pytest.raises(ValueError, match="knows 2 only"):
         read_block(other)
     with h5py.File(other, "r+") as f:
-        f.attrs["block_file_version"] = 1.9 #not 1
-    with pytest.raises(ValueError, match="knows 1 only"):
+        f.attrs["block_file_version"] = 2.9 #not 2
+    with pytest.raises(ValueError, match="knows 2 only"):
         read_block(other)
     with h5py.File(tmp_path / "plain.h5", "w"):
         pass

@@ -5,9 +5,14 @@ This layout is a contract. analyze_dbs reads these files with its own reader (an
 imports the other for files; a contract test in each repo guards drift. Any change to the layout bumps
 BLOCK_FILE_VERSION, and readers refuse a version they don't know.
 
-Version 1 layout (every text value is UTF-8; every time is in s; every signal is in volts, unscaled):
+Version 2 layout (every text value is UTF-8; every time is in s; every signal is in volts, unscaled). Version 2 added
+config_hash, commit and release to the root attributes (version 1 had none; no version 1 file was ever used):
 
-    /                       attrs  block_file_version (1), pipeline ("preprocess_dbs"), pipeline_version,
+    /                       attrs  block_file_version (2), pipeline ("preprocess_dbs"), pipeline_version,
+                                   commit (the code's git commit, "" unknown), release ("final": a clean tagged
+                                   checkout; "preliminary": clean, untagged; "dirty": uncommitted changes;
+                                   "unknown"), config_hash (run.config_hash: what decides the output apart from the
+                                   recording; run.is_complete compares it),
                                    profile, settings (the profile's settings as JSON, as the run started: tuples
                                    become lists, unchosen values the text "REQUIRED"), crop_ms (NaN = her current
                                    rule), input_file (the cleaned file's name, no folder), input_clean_version (-1
@@ -37,6 +42,7 @@ a question about the measures reruns the merge, not the blocks.
 import json
 import math
 import os
+import uuid
 from importlib import metadata
 from pathlib import Path
 
@@ -44,7 +50,7 @@ import h5py
 import numpy as np
 
 #bump on any change to the layout above. Readers refuse a version they don't know
-BLOCK_FILE_VERSION = 1
+BLOCK_FILE_VERSION = 2
 #the outputs written by default: the ERNA is measured on the DBS bipolar pairs. Others can be asked for
 DEFAULT_OUTPUTS = ("dbs_bipolar",)
 _BLOCK_KEYS = ("study_id", "block", "stage", "depth", "increment", "stim_lead", "lead_model", "target1", "target2")
@@ -70,7 +76,7 @@ def write_block(result: dict, path, outputs=DEFAULT_OUTPUTS) -> Path:
     path: where to write, e.g. out/uh3021/stage1/increment1_depth1.h5. Its folder is made if missing
     outputs: which outputs' cleaned waveforms to write (default DBS bipolar only); one the block lacks is skipped
     Returns: the path written
-    The file is written under a temporary name (<name>.<process id>.partial) in the same folder and renamed when
+    The file is written under a temporary name (<name>.<random>.partial) in the same folder and renamed when
     complete, so a stopped run leaves no half-written file under the real name and two writers never share a
     temporary file; an error while writing deletes the temporary file (a killed process can still leave one, which can
     be deleted). An existing file under the real name is replaced. A refused result is written without segments
@@ -84,7 +90,7 @@ def write_block(result: dict, path, outputs=DEFAULT_OUTPUTS) -> Path:
         raise ValueError(f"unknown block status {result['status']!r}")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f"{path.name}.{os.getpid()}.partial")
+    temp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:12]}.partial") #unique even across cluster nodes
     run = result["run"]
     #a refusal keeps no partial output, whatever ran before it
     segments = {} if result["status"] == "refused" else result.get("segments", {})
@@ -112,7 +118,9 @@ def _write(result, segments_in, temp, run, outputs):
     with h5py.File(temp, "w") as f:
         f.attrs.update({
             "block_file_version": BLOCK_FILE_VERSION, "pipeline": "preprocess_dbs",
-            "pipeline_version": _pipeline_version(), "profile": run["profile"],
+            "pipeline_version": _pipeline_version(), "commit": str(run.get("commit", "")),
+            "release": str(run.get("release", "unknown")), "config_hash": str(run.get("config_hash", "")),
+            "profile": run["profile"],
             "settings": str(run.get("settings", "{}")),
             "crop_ms": float("nan") if run.get("crop_ms") is None else float(run["crop_ms"]),
             "input_file": str(run.get("input_file", "")),
@@ -180,8 +188,9 @@ def read_block(path) -> dict:
     Reads a block file back (layout in this module's docstring)
     Input: path: a file write_block wrote
     Returns: {
-        "version": 1, "status", "code" ("" when none), "reason",
-        "provenance": {pipeline, pipeline_version, profile, settings (dict), crop_ms (None = her current rule),
+        "version": 2, "status", "code" ("" when none), "reason",
+        "provenance": {pipeline, pipeline_version, commit, release, config_hash, profile, settings (dict),
+                       crop_ms (None = her current rule),
                        input_file, input_clean_version},
         "block": {study_id, block, stage, depth, increment, stim_lead, lead_model} (the ones written),
         "segments": {stim: {"counts": {output: {condition: (labelled, averaged)}},
@@ -209,6 +218,8 @@ def read_block(path) -> dict:
         out = {"version": int(version), "status": _text(a["status"]), "code": _text(a["code"]),
                "reason": _text(a["reason"]),
                "provenance": {"pipeline": _text(a["pipeline"]), "pipeline_version": _text(a["pipeline_version"]),
+                              "commit": _text(a["commit"]), "release": _text(a["release"]),
+                              "config_hash": _text(a["config_hash"]),
                               "profile": _text(a["profile"]), "settings": json.loads(_text(a["settings"])),
                               "crop_ms": None if math.isnan(crop) else crop, "input_file": _text(a["input_file"]),
                               "input_clean_version": int(a["input_clean_version"])},
