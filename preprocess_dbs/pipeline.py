@@ -119,7 +119,7 @@ PROFILES = {
     "cortical": {
         "stream_types": ("lfp", "emg"), #separate lead and ecog streams (both lfp) and the EMG
         "pulse_rows": "audited", #75 of 76 MOTIF files have only unconfirmed pulses. PROVISIONAL
-        "labeller": "trains", #a pulse's place in its group (groups split at 40 ms gaps, trains at 1 s; the probe is the last pulse, the next at least 50 ms later). PROVISIONAL
+        "labeller": "trains", #a pulse's place in its group (groups split at 40 ms gaps, trains at 0.5 s (his rule said 1 s, which joins two blocks in two files); the probe is the last pulse; the next at least 50 ms later is the epoch step's rule, not the labeller's). PROVISIONAL
         "block_split": None, #the 8 s pauses are gaps between trains, not cable moves
         "stim_site": "case_row", #from the case row for recordings with no lab sheet (unit M4). Today only his run table has it, read from file names; no lead contact dropped
         "lead_layout": "1-3-3-1", #PROVISIONAL: not confirmed for these leads
