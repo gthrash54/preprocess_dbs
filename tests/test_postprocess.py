@@ -72,12 +72,39 @@ def test_trim_refuses_a_start_outside_the_epoch():
     assert trim_to_artifact(data, np.array([598.0, 600.0]), FS).shape == (2, 1)
 
 
-def test_crop_keeps_2_ms_before_to_45_ms_after():
-    #after trim_to_artifact the peak is at sample 98, so -2 to +45 ms is the first 98 + 2197 = 2295 samples. A shorter
-    #signal is kept whole (slicing past the end just stops at the end)
+def test_crop_by_default_drops_the_last_0_4_ms():
+    #her current rule (current postprocess.m:573): keep everything up to round(0.4 ms * fs) = round(19.53) = 20 samples before
+    #the end, however long the response is
+    assert crop_and_demean(np.ones((3, 3000)), FS).shape == (3, 2980)
+    assert crop_and_demean(np.ones((3, 1000)), FS).shape == (3, 980)
+    assert crop_and_demean(np.ones((3, 12305)), FS).shape == (3, 12285)
+
+
+def test_crop_45_ms_keeps_2_ms_before_to_45_ms_after():
+    #her June rule, as an argument: after trim_to_artifact the peak is at sample 98, so -2 to +45 ms is the first
+    #98 + round(45 ms * fs) = 98 + 2197 = 2295 samples. A shorter signal is kept whole (slicing past the end stops there)
     data = np.ones((3, 3000))
-    assert crop_and_demean(data, FS).shape == (3, 2295)
-    assert crop_and_demean(np.ones((3, 1000)), FS).shape == (3, 1000)
+    assert crop_and_demean(data, FS, crop_ms=45).shape == (3, 2295)
+    assert crop_and_demean(np.ones((3, 1000)), FS, crop_ms=45).shape == (3, 1000)
+
+
+def test_crop_rounds_halves_away_from_zero_like_matlab():
+    #at 6250 Hz, 0.4 ms is exactly 2.5 samples: MATLAB's round gives 3 (Python's would give 2), 45 ms is 281.25 -> 281
+    #and 2 ms 12.5 -> 13, so the June window is 294
+    assert crop_and_demean(np.ones((1, 400)), 6250.0).shape == (1, 397)
+    assert crop_and_demean(np.ones((1, 400)), 6250.0, crop_ms=45).shape == (1, 294)
+
+
+def test_crop_refuses_a_rate_below_1_khz():
+    #at 500 Hz, 1 ms is half a sample: m1 would be empty
+    with pytest.raises(ValueError, match="too low"):
+        crop_and_demean(np.ones((1, 400)), 500.0)
+
+
+def test_crop_ms_must_be_positive():
+    for bad in (0, -5):
+        with pytest.raises(ValueError, match="crop_ms"):
+            crop_and_demean(np.ones((2, 3000)), FS, crop_ms=bad)
 
 
 def test_crop_and_demean_leaves_the_input_alone():
@@ -93,11 +120,14 @@ def test_crop_and_demean_off_by_one():
     #a signal whose value at each sample is its own index (sample 145 holds 145), so moving either window by one sample
     #changes its mean; a flat signal would pass even with the bug. The mean of consecutive whole numbers is
     #(first + last) / 2, so the right answer can be written out by hand, not computed the way the function does it
+    #2315 samples in, so the default rule keeps the first 2295 (0 to 2294): an end off by one moves m2 too
     x = np.arange(0,2295)
     #channel 2 is the index squared: a different level per channel (so averaging over the wrong axis, or over the
     #whole array, fails), and not a straight line (so two edge mistakes can't cancel each other out)
-    data = np.vstack([x, x**2])
+    longer = np.arange(0, 2315)
+    data = np.vstack([longer, longer**2])
     demeaned = crop_and_demean(data,FS)
+    assert demeaned.shape == (2, 2295)
     #channel 1, by hand
     m1 = (0 + 48) / 2 #samples 0-48: the first 1 ms (Sarah's 1:49)
     m2 = (145 + 2294) / 2 #samples 145-2294: from about 1 ms after the artifact to the end (Sarah's 146:end)
@@ -115,8 +145,15 @@ def test_crop_and_demean_refuses_a_too_short_signal():
     #m2 starts at sample 145; with 145 samples or fewer it would be empty and every output value NaN, so stop instead.
     #146 samples is the shortest that works (m2 is then just sample 145)
     with pytest.raises(ValueError, match="too short"):
-        crop_and_demean(np.ones((2, 145)), FS)
-    assert crop_and_demean(np.ones((2, 146)), FS).shape == (2, 146)
+        crop_and_demean(np.ones((2, 145)), FS, crop_ms=45)
+    assert crop_and_demean(np.ones((2, 146)), FS, crop_ms=45).shape == (2, 146)
+    #the default rule drops 20 samples first: 165 in leaves 145 (too short), 166 leaves 146
+    with pytest.raises(ValueError, match="too short"):
+        crop_and_demean(np.ones((2, 165)), FS)
+    assert crop_and_demean(np.ones((2, 166)), FS).shape == (2, 146)
+    #fewer samples than the 20 dropped: an error, not a slice counted from the end
+    with pytest.raises(ValueError, match="too short"):
+        crop_and_demean(np.ones((2, 10)), FS)
 
 
 def _drift_test_signal(drift):
@@ -765,12 +802,13 @@ def test_postprocess_channel_skips_the_detrend_for_ecog():
 
 def test_postprocess_condition_runs_every_channel():
     #the whole condition equals trim -> crop/demean -> postprocess_channel on each row, in row order, with each row's
-    #own type; the output is 2295 samples (45 ms after the peak plus 2 ms before) and the input isn't changed
+    #own type; the output runs to 0.4 ms before the end and the input isn't changed. 2600 samples, the trim starts at
+    #round(97 + 22.4) - 98 = 21 (the latest channel), so 2579 are left, and 2559 once the last 20 are dropped
     data, peaks, types = _condition_test_data()
     before = data.copy()
     finished, choices = postprocess_condition(data, peaks, FS, "single", types)
     cropped = crop_and_demean(trim_to_artifact(data, peaks, FS), FS)
-    assert finished.shape == (3, 2295)
+    assert finished.shape == (3, 2559)
     for ch in range(3):
         row, choice = postprocess_channel(cropped[ch], FS, "single", types[ch])
         assert np.array_equal(finished[ch], row)
@@ -807,3 +845,37 @@ def test_postprocess_condition_refuses_a_type_count_mismatch():
     for wrong in (types[:2], types + ["dbs"]):
         with pytest.raises(ValueError, match="3 channels"):
             postprocess_condition(data, peaks, FS, "single", wrong)
+
+
+def test_postprocess_condition_passes_crop_ms_on():
+    #crop_ms=45 gives her June length, 2295 samples (2 ms before the peak, 45 ms after)
+    data, peaks, types = _condition_test_data()
+    finished, _ = postprocess_condition(data, peaks, FS, "single", types, crop_ms=45)
+    assert finished.shape == (3, 2295)
+
+
+def test_uh3021_lengths_against_her_postprocessed_files(uh3021_reference):
+    #her de-artifacted uh3021 stim2 averages, trimmed on her single-pulse artifact peaks (her CSV counts from 1, so minus
+    #1) and cropped with the default rule. Every condition is 72 samples shorter in her post-processed file (her trim
+    #start 52, then 20 off the end). Ours starts at 51, one sample earlier (trim_to_artifact's documented difference),
+    #so every condition is one sample longer than hers. crop_ms=45 gives her June length, 2295
+    import csv
+    import h5py
+    folder = uh3021_reference
+    with open(folder / "increment1_depth1_artifactPeakTimes.csv") as f:
+        rows = [r for r in csv.DictReader(f) if (r["stimChan"], r["type"], r["location"], r["refScheme"], r["condition"])
+                == ("stim2", "dbs", "lead1", "bipolar", "single")]
+    peak_of = {r["channel"]: float(r["artifact_peak_frame"]) - 1 for r in rows}
+    with h5py.File(folder / "increment1_depth1_stim2_reference.h5", "r") as f:
+        group = f["deartifacted/dbs_lead1_bipolar"]
+        assert len(group) == 10
+        for condition in group:
+            data = group[condition]["data"]
+            labels = [label.decode() for label in data.attrs["channel_labels"]]
+            peaks = np.array([peak_of[label] for label in labels])
+            hers = f[f"postprocessed_deartifacted/dbs_lead1_bipolar/{condition}/data"].shape[1]
+            assert hers == data.shape[1] - 72
+            trimmed = trim_to_artifact(data[:], peaks, 48828.125)
+            assert crop_and_demean(trimmed, 48828.125).shape[1] == hers + 1, condition
+            if data.shape[1] > 3000:
+                assert crop_and_demean(trimmed, 48828.125, crop_ms=45).shape[1] == 2295
