@@ -656,8 +656,8 @@ def average_conditions(outputs: dict, segment: dict, times, labels, study_id: st
           plain burst (parse.m:391-392), even when data follows it. Here a condition's window comes from its next
           pulse, and an epoch that runs past the output's data is dropped by MNE and counted. The two agree on uh3021
           (its last burst_10 is the segment's last group, and its 250 ms window runs past the last pulse + 50 ms), but
-          a segment whose last burst isn't its last group keeps that burst_10 here. Method or bug is open (on the list
-          for Garrett)
+          a segment whose last burst isn't its last group keeps that burst_10 here. Garrett chose this over her rule on
+          2026-12-08
         - each condition's epochs share its shortest window (see epoch.condition_windows)
     Run on real data: uh3021 increment1 depth1 stim2 (lengths in the test). Not run on a doubled-period patient's block,
     a second-lead block or any other cohort: stage 2 and cortical stimulation stop earlier, at block_labels
