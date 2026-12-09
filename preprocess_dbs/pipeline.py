@@ -1,4 +1,5 @@
 """Puts the stage 1 steps in order for one block, and holds the settings each stage runs with (PROFILES)."""
+import json
 import re
 import warnings
 from collections import Counter
@@ -1410,9 +1411,13 @@ def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None
             refractory pair, or no ERNA pair survived: "reason" says which) or "refused",
         "code": None, or the refusal's code (e.g. "E108"),
         "reason": "" or why it was refused or partial,
-        "block": {"study_id", "block", "stage", "depth", "increment", "stim_lead"} (as far as it was read),
-        "segments": {"stim2": {"counts": average_conditions' counts, "saturated": its saturated epochs,
+        "block": {"study_id", "block", "stage", "depth", "increment", "lead_model", "stim_lead", "target1",
+            "target2"} (as far as it was read),
+        "segments": (empty when refused) {"stim2": {"counts": average_conditions' counts, "saturated": its saturated epochs,
                                "cleaned": {output: clean_conditions' result}}, ...},
+        "run": {"profile", "crop_ms", "input_file" (the cleaned file's name, no folder), "settings" (the profile's
+            settings as JSON, taken when the run started), "input_clean_version" (None until the file was checked)}:
+            what block_file.write_block stamps into the block file,
         "measures": a pandas DataFrame, one row per (stim contact, branch, condition, ERNA pair): study_id, block,
             depth, stim_contact ("stim2" ...), stim_lead, branch, condition, channel, lead, target, stimulating, then
             erna_measures' columns (rms, reason, n_peaks, freq, duration, latencies_*, amplitudes_*, intervals_*).
@@ -1436,9 +1441,15 @@ def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None
     except ImportError as error:
         raise ImportError("run_block measures the ERNA with analyze_dbs: install it in this environment "
                           "(pip install -e path/to/analyze_dbs)") from error
-    out = {"status": "refused", "code": None, "reason": "", "block": {}, "segments": {}, "measures": pd.DataFrame()}
+    out = {"status": "refused", "code": None, "reason": "", "block": {}, "segments": {}, "measures": pd.DataFrame(),
+           "run": {"profile": profile, "crop_ms": crop_ms, "input_file": Path(h5_path).name,
+                   "settings": json.dumps(PROFILES[profile], default=str, sort_keys=True), "input_clean_version": None}}
     try:
         name, row, targets, layout = _stage1_front(h5_path, cases_dir, profile, out["block"])
+        #the targets ride along, so the merge can label each lead's rows without the case tables
+        out["block"].update(target1=targets.iloc[0]["target1"], target2=targets.iloc[0]["target2"])
+        from preprocess_dbs.check import CLEAN_VERSION #lazy: check imports this module
+        out["run"]["input_clean_version"] = CLEAN_VERSION #_stage1_front checked it
         study_id, block_name, stim_lead = out["block"]["study_id"], out["block"]["block"], out["block"]["stim_lead"]
         times, labels = block_labels(h5_path, profile)
         lfp = [s for s, kind in layout["streams"].items() if kind == "lfp"]
@@ -1475,7 +1486,8 @@ def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None
                                             "condition": condition, "channel": channel, "_signal": signal,
                                             "_times_ms": evoked.times * 1000, "_fs": evoked.info["sfreq"]})
     except errors.ErnaError as error:
-        out["code"], out["reason"] = error.code, str(error)
+        #a refusal keeps no partial output: segments done before the refusal are dropped with the rest
+        out["code"], out["reason"], out["segments"] = error.code, str(error), {}
         return out
     #her 7 pairs, with lead, target and stimulating; then each one's measures
     columns = ["study_id", "block", "depth", "stim_contact", "stim_lead", "branch", "condition", "channel", "_signal",

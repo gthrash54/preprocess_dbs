@@ -39,7 +39,7 @@ def test_the_made_up_block_runs_to_measures(made_up):
     assert (result["status"], result["code"], result["reason"]) == ("done", None, "")
     assert result["block"] == {"study_id": "synthetic", "block": "increment1_depth1", "stage": "stage1",
                                "depth": "depth1", "increment": 1, "stim_lead": "lead1",
-                               "lead_model": "medtronic_directional_8"}
+                               "lead_model": "medtronic_directional_8", "target1": "STN", "target2": ""}
     assert set(result["segments"]) == {"stim2", "stim3", "stim4"}
     measures = result["measures"]
     #her 7 pairs less the ones that hold the segment's stim contact (dropped), both branches, every condition
