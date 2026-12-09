@@ -104,6 +104,15 @@ def warn(kind: type[ErnaWarning], message: str, next_step: str | None = None, st
     warnings.warn(f"[{kind.code}] {message.rstrip('.')}. Next step: {step}", kind, stacklevel=stacklevel + 1)
 
 
+#--- input files, streams, channels (E1xx) ---
+
+class BlockNameUnreadable(ErnaError):
+    """A block name says increment but has no readable increment<k>_depth<n> (blocks.parse_block_name)."""
+    code = "E101"
+    next_step = ("check the block's name in the block table. If the folder is named oddly, give its increment and "
+                 "depth in the case tables")
+
+
 #--- pulses and labels (E2xx) ---
 
 class PulseLabelMismatch(ErnaError):
