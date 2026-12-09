@@ -3,6 +3,22 @@ from preprocess_dbs.align import align_signals
 from preprocess_dbs.align import shift_signal
 import mne
 from preprocess_dbs import errors
+from preprocess_dbs.epoch import check_lead_in
+
+
+def check_gap(name, gap_s, fs):
+    """
+    Checks one pair's measured gap before anything is shifted by it
+    Input: name: the pair condition, gap_s: its gap in s, fs: sample rate in Hz
+    Returns: the gap, as a float
+    Raises errors.BadPairGap (E503) if the gap isn't finite or rounds to less than one sample (a shift of 0 would make
+        the "template" the pair minus the single, artifact and all)
+    """
+    gap = float(gap_s)
+    if not (np.isfinite(gap) and round(gap * fs) >= 1):
+        raise errors.BadPairGap(f"{name}'s measured gap is {gap!r} s, not a positive gap of at least one sample at "
+                                f"{fs:g} Hz")
+    return gap
 
 
 def raw_template(single, pp1, gap_s, fs):
@@ -169,7 +185,7 @@ def subtract_template(data,template, fs, single=None, gap_s=None):
     data[:,:n] = data[:,:n] - template[:,:n]
     return data, np.array(shifts), np.array(peaks)
 
-def deartifact_segment(averages, fs, blank=True, gaps=None):
+def deartifact_segment(averages, fs, blank=True, *, gaps):
     """
     Removes the stim artifact from every condition in one stim segment (e.g. stim2), leaving the brain response.
     Sarah's deartifact.m for one segment.
@@ -189,24 +205,29 @@ def deartifact_segment(averages, fs, blank=True, gaps=None):
     fs: sampling freq, usually 48.8 kHz
     blank: passed to blank_template. True (default) flattens the template's start as Sarah does (open question Q1);
         False skips it
-    gaps: optional {pair: gap in s}, measured from the pulse times (pipeline.pair_gaps). Used for the refractory test,
-        the template and each pair's shift. None (default): each pair's gap is read from its name (the logged period,
-        rounded to 0.01 ms). Sarah's code uses the measured isi of the condition's first pair (deartifact.m:148-150)
+    gaps: {pair: gap in s}, measured from the pulse times (pipeline.pair_gaps), given by name (gaps=...). Used for
+        the refractory test, the template and each pair's shift. Required: a gap is never read from a pair's name,
+        which holds the logged period rounded to 0.01 ms and can be a sample off at 50 kHz (a 0.36 ms pair named
+        paired_0.4 is 20 samples, not 18). Sarah's code uses the measured isi of the condition's first pair
+        (deartifact.m:148-150)
     Returns:
     cleaned: {condition: MNE Evoked} with the artifact removed, DBS and ECoG channels only. Same start time (-2 ms),
         pulse count (nave) and name (comment) as the input. Pairs are shorter by their gap, and their time 0 is the
         second pulse
     peaks: {condition: array}, each channel's artifact peak position in Sarah's window (samples from the window start,
         counted from 0; Sarah's artifact_peak_frame counts from 1). Postprocess uses these to trim
-    Raises errors.RefractoryPairCount (E501) if there isn't exactly one refractory pair.
+    Raises errors.RefractoryPairCount (E501) if there isn't exactly one refractory pair, errors.EpochStartMismatch
+        (E401) if an average doesn't start 2 ms before its pulse at fs (every window here counts from there), KeyError
+        if a pair has no gap in gaps, errors.BadPairGap (E503) for a gap that isn't finite or is under one sample
     """
+    #every window below counts samples from the epoch start, the stim at round(0.002 * fs)
+    check_lead_in(averages, fs, "deartifact_segment")
+
     def gap_s(name):
-        #a pair's gap in s: measured when gaps is given, else from the name ("paired_0.45_1" -> 0.45 ms)
-        if gaps is not None:
-            if name not in gaps:
-                raise KeyError(f"no measured gap for {name}")
-            return gaps[name]
-        return float(name.split("_")[1]) / 1000
+        #a pair's gap in s, as measured from the pulse times
+        if name not in gaps:
+            raise KeyError(f"no measured gap for {name}")
+        return check_gap(name, gaps[name], fs)
     # find the refractory pair
     refractory_pair = []
     for name in averages: #each conditions name ie single, paired_0.45_1

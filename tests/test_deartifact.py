@@ -203,6 +203,10 @@ _SEG_NAVE = {"single": 100, "burst_1": 90, "burstprobes_1": 40, "paired_0.25_1":
              "paired_0.96_1": 70} #different pulse counts, so a mix-up between conditions would show
 
 
+#each fake pair's gap, as built below (its second pulse round(gap * FS) samples after the first): 12, 22 and 47
+_SEG_GAPS = {"paired_0.25_1": 0.00025, "paired_0.45_1": 0.00045, "paired_0.96_1": 0.00096}
+
+
 def _fake_averages(conditions=("single", "burst_1", "burstprobes_1", "paired_0.45_1", "paired_0.96_1"),
                    template_lags=(0.0, 0.0, 0.0, 0.0)):
     #the artifact peaks at 118 (20 samples after the stim at 98). The 0.45 ms pair's second pulse adds only its artifact,
@@ -225,7 +229,7 @@ def test_deartifact_segment_cleans_every_condition():
     #with the template built from the 0.45 ms pair, every condition should come back as just its brain response.
     #blank=False here: this fake artifact is so short it sits entirely inside the stretch Sarah's blanking flattens
     #(samples 97-131), so blanking would leave the template empty (open question Q1 on real data)
-    cleaned, peaks = deartifact_segment(_fake_averages(), FS, blank=False)
+    cleaned, peaks = deartifact_segment(_fake_averages(), FS, blank=False, gaps=_SEG_GAPS)
     s = _SEG_SCALES[:3] #the 3 cleaned channels
     assert np.allclose(cleaned["single"].data, s * _seg_response(250, 0.05))
     assert np.allclose(cleaned["burst_1"].data, s * _seg_response(250, 0.08))
@@ -242,9 +246,9 @@ def test_deartifact_segment_cleans_every_condition():
 def test_deartifact_segment_needs_exactly_one_refractory_pair():
     #no pair under 0.4 ms isi: nothing to build a template from. Two of them: unclear which to use. Both stop with an error
     with pytest.raises(errors.RefractoryPairCount, match="refractory"):
-        deartifact_segment(_fake_averages(("single", "burst_1", "paired_0.96_1")), FS)
+        deartifact_segment(_fake_averages(("single", "burst_1", "paired_0.96_1")), FS, gaps=_SEG_GAPS)
     with pytest.raises(errors.RefractoryPairCount, match="refractory"):
-        deartifact_segment(_fake_averages(("single", "paired_0.25_1", "paired_0.45_1")), FS)
+        deartifact_segment(_fake_averages(("single", "paired_0.25_1", "paired_0.45_1")), FS, gaps=_SEG_GAPS)
 
 
 def test_deartifact_segment_takes_measured_gaps():
@@ -265,7 +269,7 @@ def test_deartifact_segment_keeps_emg_out_and_inputs_alone():
     #averages aren't modified
     averages = _fake_averages()
     before = {c: e.data.copy() for c, e in averages.items()}
-    cleaned, peaks = deartifact_segment(averages, FS, blank=False)
+    cleaned, peaks = deartifact_segment(averages, FS, blank=False, gaps=_SEG_GAPS)
     for condition, evoked in cleaned.items():
         assert evoked.ch_names == ["dbs_3_2", "dbs_4_3", "ecog_1_2"]
         assert evoked.nave == averages[condition].nave #each condition keeps its own pulse count
@@ -283,7 +287,7 @@ def test_deartifact_segment_aligns_the_template_per_channel():
     #condition onto the template), but every condition ends up moved by the template's error: on channel 2 the
     #response lands 0.6 samples late, an error of about 0.008 here, which this test catches
     averages = _fake_averages(("single", "paired_0.45_1"), template_lags=(0.0, 0.6, -0.4, 0.0))
-    cleaned, _ = deartifact_segment(averages, FS, blank=False)
+    cleaned, _ = deartifact_segment(averages, FS, blank=False, gaps=_SEG_GAPS)
     expected = _SEG_SCALES[:3] * _seg_response(250, 0.05)
     assert np.allclose(cleaned["single"].data[:, 100:200], expected[:, 100:200], atol=0.05) #artifact removed (~2% left)
     #the response stays put (samples 260-589; the very last samples can be zero-filled when the data moves earlier,
@@ -299,7 +303,28 @@ def test_deartifact_segment_passes_blank_on(monkeypatch):
         seen.append((blank, round(gap_s * 1e3, 2)))
         return template.copy()
     monkeypatch.setattr(deartifact, "blank_template", record_blank)
-    deartifact_segment(_fake_averages(("single", "paired_0.45_1")), FS, blank=True)
-    deartifact_segment(_fake_averages(("single", "paired_0.45_1")), FS, blank=False)
+    deartifact_segment(_fake_averages(("single", "paired_0.45_1")), FS, blank=True, gaps=_SEG_GAPS)
+    deartifact_segment(_fake_averages(("single", "paired_0.45_1")), FS, blank=False, gaps=_SEG_GAPS)
     assert seen == [(True, 0.45), (False, 0.45)] #and with the refractory pair's own gap, 0.45 ms
 
+
+
+#--- G3b: measured gaps only, and the 2 ms lead-in ---
+
+def test_deartifact_segment_needs_measured_gaps():
+    #a gap is never read from the pair's name any more
+    with pytest.raises(TypeError, match="gaps"):
+        deartifact_segment(_fake_averages(), FS)
+
+
+def test_a_gap_under_one_sample_is_refused():
+    with pytest.raises(ValueError, match="at least one sample"):
+        deartifact_segment(_fake_averages(), FS, gaps={**_SEG_GAPS, "paired_0.45_1": 0.000005})
+
+
+def test_deartifact_segment_refuses_an_average_not_starting_2_ms_before():
+    from preprocess_dbs import errors
+    averages = {n: mne.EvokedArray(e.data, e.info, tmin=-0.0025, nave=e.nave, comment=n)
+                for n, e in _fake_averages().items()}
+    with pytest.raises(errors.EpochStartMismatch, match=r"\[E401\] deartifact_segment"):
+        deartifact_segment(averages, FS, gaps=_SEG_GAPS)

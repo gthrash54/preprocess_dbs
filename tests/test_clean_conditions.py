@@ -250,3 +250,41 @@ def test_uh3021_stim2_lengths(p1_stim2):
                 "paired_1.93_1": 4824, "paired_15.38_1": 4167}
     assert {c: length["deartifacted"][c] for c in expected} == expected
     assert length["not_deartifacted"]["paired_0.45_1"] == 4899
+
+
+#--- G3b: the 2 ms lead-in ---
+
+def _shifted(averages, tmin=-0.001):
+    #the same averages, said to start 1 ms before the pulse: every window after averaging would land on the wrong sample
+    return {name: mne.EvokedArray(e.data, e.info, tmin=tmin, nave=e.nave, comment=name) for name, e in averages.items()}
+
+
+def test_an_average_starting_elsewhere_is_e401(made_up):
+    averages, _, gaps = made_up
+    with pytest.raises(errors.EpochStartMismatch, match=r"\[E401\] clean_conditions .*-98 samples"):
+        clean_conditions(_shifted(averages), gaps, FS)
+    with pytest.raises(errors.EpochStartMismatch, match="raw_conditions"):
+        raw_conditions(_shifted(averages), gaps, FS)
+    #an average at another sample rate than the one passed is caught too
+    with pytest.raises(errors.EpochStartMismatch, match="48828.1 Hz"):
+        clean_conditions(averages, gaps, 50000.0)
+    #the same -98 samples, but the averages sampled at another rate than the one passed: the rate check alone catches it
+    with pytest.raises(errors.EpochStartMismatch, match="48828.1 Hz"):
+        clean_conditions(averages, gaps, FS + 1.0)
+
+
+def test_a_profile_with_another_epoch_start_is_e401(made_up, monkeypatch):
+    from preprocess_dbs.pipeline import PROFILES
+    averages, _, gaps = made_up
+    monkeypatch.setitem(PROFILES["stage1"], "t0_ms", -1.0)
+    with pytest.raises(errors.EpochStartMismatch, match="t0_ms = -1.0"):
+        clean_conditions(averages, gaps, FS)
+
+
+def test_a_gap_under_one_sample_is_e503(made_up):
+    averages, _, gaps = made_up
+    pair = next(name for name in gaps)
+    with pytest.raises(errors.BadPairGap, match=rf"\[E503\] {pair}"):
+        clean_conditions(averages, {**gaps, pair: 0.0}, FS)
+    with pytest.raises(errors.BadPairGap):
+        raw_conditions(averages, {**gaps, pair: float("nan")}, FS)

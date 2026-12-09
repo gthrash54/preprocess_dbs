@@ -5,7 +5,7 @@ from preprocess_dbs import errors
 from preprocess_dbs.testing import make_block, erna, artifact, artifact_scale, ERNA, ARTIFACT_V
 from preprocess_dbs.to_mne import to_mne
 from preprocess_dbs.pulses import stim_times, classify_pulses
-from preprocess_dbs.pipeline import segment_block
+from preprocess_dbs.pipeline import segment_block, pair_gaps
 
 
 @pytest.fixture(scope="module")
@@ -181,7 +181,8 @@ def test_tdt_known_erna_survives_the_existing_steps(tdt):
     rows = segment["pulses"]
     mne.set_log_level("ERROR")
     averages = average_segment(pair, truth["times"][rows] - segment["t1"], [truth["labels"][i] for i in rows])
-    cleaned, peaks = deartifact_segment(averages, truth["fs"], blank=False)
+    gaps = pair_gaps(segment, truth["times"], truth["labels"])
+    cleaned, peaks = deartifact_segment(averages, truth["fs"], blank=False, gaps=gaps)
     fs = truth["fs"]
     t_avg = averages["single"].times
     start, end = int(np.floor(0.004 * fs + 0.5)) - 1, int(np.floor(0.006 * fs + 0.5))

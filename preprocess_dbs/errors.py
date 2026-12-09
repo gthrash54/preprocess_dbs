@@ -314,6 +314,22 @@ class UnusableAverage(ErnaWarning):
                  "can't be used for de-artifacting or measures")
 
 
+class SaturatedEpochs(ErnaWarning):
+    """Some of a condition's epochs overlap a stretch clean_dbs flagged as saturated (pipeline.average_conditions).
+    They are averaged like the rest; dropping them is a later choice."""
+    code = "W403"
+    next_step = ("look at the flagged channels in those epochs. If a channel of an ERNA pair was clipped, the "
+                 "condition's average on that channel is suspect")
+
+
+class EpochStartMismatch(ErnaError):
+    """An average doesn't start where the de-artifacting and post-processing steps assume (2 ms before the pulse, -98
+    samples at 48.8 kHz), or the profile asks for another start (epoch.check_lead_in)."""
+    code = "E401"
+    next_step = ("average with epoch.average_segment's default start (-2 ms). Another start needs the de-artifacting "
+                 "and post-processing windows rewritten for it first")
+
+
 #--- de-artifacting (E5xx) ---
 
 class NoSinglePulse(ErnaError):
@@ -328,6 +344,14 @@ class RefractoryPairCount(ErnaError):
     code = "E501"
     next_step = ("check this segment's pair conditions. With no refractory pair, only the not-de-artifacted branch can "
                  "run; with more than one, say which pair builds the template")
+
+
+class BadPairGap(ErnaError):
+    """A pair's measured gap (pipeline.pair_gaps) isn't a finite time of at least one sample, so the pair can't be
+    shifted back by it (deartifact.check_gap)."""
+    code = "E503"
+    next_step = ("check the pair's pulse times in the stim table: its two pulses are at the same time, out of order, "
+                 "or not recorded")
 
 
 class ChannelsLeftOut(ErnaWarning):

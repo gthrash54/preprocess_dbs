@@ -9,10 +9,10 @@ from pathlib import Path # Path objects handle file paths (check they exist, get
 from preprocess_dbs.pulses import stim_times
 from preprocess_dbs.pulses import classify_pulses
 from preprocess_dbs.pulses import _pair_position
-from preprocess_dbs.epoch import average_segment
+from preprocess_dbs.epoch import average_segment, check_lead_in, condition_windows, LEAD_IN_S
 from preprocess_dbs.deartifact import raw_template
 from preprocess_dbs.deartifact import _measure_shift
-from preprocess_dbs.deartifact import deartifact_segment
+from preprocess_dbs.deartifact import deartifact_segment, check_gap
 from preprocess_dbs.postprocess import trim_to_artifact, crop_and_demean, postprocess_channel
 from preprocess_dbs import conditions
 from preprocess_dbs.segment import split_by_stim_contact
@@ -730,7 +730,41 @@ def block_labels(h5_path, profile="stage1"):
     return times, labels
 
 
-def average_conditions(outputs: dict, segment: dict, times, labels, study_id: str) -> dict:
+def _check_profile_lead_in(profile: str) -> None:
+    #the profile's epoch start must be the one the steps are written for (epoch.LEAD_IN_S): t0_ms is where the
+    #setting lives, and the steps can't run another start yet
+    t0_ms = setting(profile, "t0_ms")
+    if not (isinstance(t0_ms, (int, float)) and abs(t0_ms + LEAD_IN_S * 1000) < 1e-9):
+        raise errors.EpochStartMismatch(f"the {profile} profile starts its epochs at t0_ms = {t0_ms!r}; averaging, "
+                                        f"de-artifacting and post-processing are written for {-LEAD_IN_S * 1000:g} ms")
+
+
+def _saturated_epochs(segment: dict, seg_times, seg_labels, pair_tail, fs: float) -> dict:
+    #{condition: (epochs overlapping a saturation stretch, their channels)} for the conditions with any. An epoch
+    #runs from LEAD_IN_S before its pulse to its condition's window end, on the same time axis as the flags. Only
+    #epochs inside the segment's data window count (MNE drops the others, so they aren't in the average), and the
+    #overlap test is one sample wider each side, as MNE rounds the epoch's ends to samples
+    stretches = segment.get("saturated", [])
+    if not stretches:
+        return {}
+    with warnings.catch_warnings(): #condition_windows' own warnings already came from average_segment
+        warnings.simplefilter("ignore")
+        windows = condition_windows(seg_times, seg_labels, pair_tail=pair_tail)
+    hits = {}
+    for t, label in zip(seg_times, seg_labels):
+        if label not in windows:
+            continue
+        start, end = t - LEAD_IN_S, t + windows[label]
+        if start < segment["t1"] - 1 / fs or end > segment["t2"] + 1 / fs:
+            continue #past the data: dropped from the average
+        channels = {s["channel"] for s in stretches if s["start"] < end + 1 / fs and s["end"] > start - 1 / fs}
+        if channels:
+            n, seen = hits.get(label, (0, set()))
+            hits[label] = (n + 1, seen | channels)
+    return {label: (n, sorted(channels)) for label, (n, channels) in sorted(hits.items())}
+
+
+def average_conditions(outputs: dict, segment: dict, times, labels, study_id: str, profile: str = "stage1") -> dict:
     """
     Averages every condition of one segment, in every signal version preprocess_segment made: Sarah's parse.m for one
     stim contact (parse.m:242-430 in her current copy). The epochs run from 2 ms before each pulse to just before the
@@ -743,17 +777,21 @@ def average_conditions(outputs: dict, segment: dict, times, labels, study_id: st
     times, labels: block_labels' result for the whole block
     study_id: e.g. "uh3021". uh3001 and uh3006 had doubled stimulator periods, so their pairs keep a fixed tail after the
         second pulse (conditions.is_doubled, conditions.doubled_pair_tail)
+    profile: the PROFILES entry; its t0_ms must be -2 (epoch.LEAD_IN_S), the start every later step counts from
     Returns: {"averages": {output name: {condition: MNE Evoked}}, "counts": {output name: {condition: (labelled,
-        averaged)}}}
+        averaged)}}, "saturated": {condition: (epochs overlapping a stretch in segment["saturated"], their channels)},
+        empty when segment_block found no saturation in the window (or the segment has no "saturated" entry)}
         "counts" has every condition named in the segment (second pulses of pairs aside, as they sit in the first
         pulse's epoch), per output: how many of the segment's pulses carry its label and how many were averaged.
         Fewer are averaged when an epoch runs past the end of the output's data, none when a condition gets no window
         (its pulses all come last or before a pause) or its average can't be used (then it isn't in "averages")
-    Warns errors.UnlabelledPulses (W201) with the number of the segment's pulses that have no label (left out),
+    Warns errors.SaturatedEpochs (W403) for conditions with epochs overlapping a saturation stretch (still averaged),
+        errors.UnlabelledPulses (W201) with the number of the segment's pulses that have no label (left out),
         errors.EpochsDropped (W401) naming each output and condition that averaged fewer pulses than it labels (MNE's
         own "too close to the edge" warnings are replaced by that one), errors.UnusableAverage (W402) for an average
         with no epochs or with NaN in it, which is left out
-    Raises errors.NoPulseLabels (E202) if none of the segment's pulses has a label, errors.PulseLabelMismatch (E201)
+    Raises errors.EpochStartMismatch (E401) for a profile whose t0_ms isn't -2,
+        errors.NoPulseLabels (E202) if none of the segment's pulses has a label, errors.PulseLabelMismatch (E201)
         if an output's pulse marks aren't the segment's pulses (a different count, from label_pulses, or the same
         count at different times), ValueError if outputs holds no signal at all
     Differences from Sarah's code:
@@ -768,6 +806,7 @@ def average_conditions(outputs: dict, segment: dict, times, labels, study_id: st
     Run on real data: uh3021 increment1 depth1 stim2 (lengths in the test). Not run on a doubled-period patient's block,
     a second-lead block or any other cohort: stage 2 and cortical stimulation stop earlier, at block_labels
     """
+    _check_profile_lead_in(profile)
     if not any(raw is not None for raw in outputs.values()):
         raise ValueError("outputs holds no signal (every entry is None): nothing to average")
     rows = np.asarray(segment["pulses"])
@@ -824,7 +863,13 @@ def average_conditions(outputs: dict, segment: dict, times, labels, study_id: st
              for condition, c in sorted(by_condition.items()) if c[1] < c[0]]
     if short:
         errors.warn(errors.EpochsDropped, f"averaged fewer pulses than labelled: {'; '.join(short)}")
-    return {"averages": averages, "counts": counts}
+    #epochs that overlap clean_dbs's saturation flags: counted and reported, still averaged
+    fs = next(raw for raw in outputs.values() if raw is not None).info["sfreq"]
+    saturated = _saturated_epochs(segment, seg_times, seg_labels, pair_tail, fs)
+    if saturated:
+        errors.warn(errors.SaturatedEpochs, "epochs overlapping a saturated stretch: " + "; ".join(
+            f"{condition} {n} on {channels}" for condition, (n, channels) in saturated.items()))
+    return {"averages": averages, "counts": counts, "saturated": saturated}
 
 
 def pair_gaps(segment: dict, times, labels) -> dict:
@@ -904,13 +949,16 @@ def raw_conditions(averages: dict, gaps: dict, fs: float):
             measured the way deartifact_segment measures the data's peak before it moves it (samples from the window
             start, counted from 0). Give these to postprocess.trim_to_artifact: nothing in this branch is moved, so
             each condition is trimmed on its own peak, as Sarah does
-    Raises KeyError naming a pair with no gap in gaps, ValueError if averages is empty, if a pair is present but
+    Raises errors.EpochStartMismatch (E401) if an average doesn't start 2 ms before its pulse at fs, KeyError naming
+        a pair with no gap in gaps, ValueError if averages is empty, if a pair is present but
         "single" isn't, or if the conditions don't share one channel list (rows are matched by position)
     Differences from Sarah's code: her not-de-artifacted branch also carries EMG singles and bursts through, trimmed at
     the stim (postprocess.m:443-444). EMG isn't measured, so here it stays in average_conditions' output unchanged
     """
     if not averages:
         raise ValueError("no conditions to prepare")
+    #the peaks and the trim count samples from a start 2 ms before the stim
+    check_lead_in(averages, fs, "raw_conditions")
     channel_list = next(iter(averages.values())).ch_names
     for name, evoked in averages.items():
         if evoked.ch_names != channel_list:
@@ -927,7 +975,7 @@ def raw_conditions(averages: dict, gaps: dict, fs: float):
         if name.startswith("paired_"):
             if name not in gaps:
                 raise KeyError(f"no measured gap for {name}: pass pair_gaps for this segment")
-            data = prepare_raw_pair(data, single, gaps[name], fs)
+            data = prepare_raw_pair(data, single, check_gap(name, gaps[name], fs), fs)
         conditions[name] = mne.EvokedArray(data, info, tmin=evoked.tmin, nave=evoked.nave, comment=name)
         #_measure_shift(x, x) returns x's own peak with the same smoothing, window and finder deartifact uses
         peaks[name] = np.array([_measure_shift(row, row, fs)[1] for row in data])
@@ -1007,7 +1055,8 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
     the error's message as its status; the not-de-artifacted branch still runs.
     Raises ValueError if averages has no "single", the single is too short to align, or a peaks entry has the wrong
     length or a NaN/infinite value on a usable row; KeyError for a pair with no gap; WrongProfile (E105) for a profile
-    this can't run
+    this can't run; EpochStartMismatch (E401) for a profile whose t0_ms isn't -2 or an average that doesn't start
+    2 ms before its pulse at fs
     Differences from Sarah's code:
         - a channel that is NaN or flat in any condition is a NaN row in every condition, with its reason. Hers has no
           check: NaN spreads or the run stops
@@ -1020,11 +1069,16 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
     if tuple(setting(profile, "short_epochs")) != _CHOOSE_DETREND_SHORT:
         raise errors.WrongProfile(f"profile {profile!r}'s short_epochs differ from the list postprocess.choose_detrend "
                                   "holds; that list isn't an argument yet")
+    _check_profile_lead_in(profile)
     if "single" not in averages:
         raise ValueError("clean_conditions needs the single-pulse average: both branches subtract or align to it")
+    #de-artifacting and post-processing count their windows from a start 2 ms before the stim
+    check_lead_in(averages, fs, "clean_conditions")
     for name in averages:
-        if name.startswith("paired_") and name not in gaps:
-            raise KeyError(f"no measured gap for {name}: pass pair_gaps for this segment")
+        if name.startswith("paired_"):
+            if name not in gaps:
+                raise KeyError(f"no measured gap for {name}: pass pair_gaps for this segment")
+            check_gap(name, gaps[name], fs) #E503 before any rounding below
     #the alignment reads 4.5 ms from 1 sample before the stim (deartifact._measure_shift): a shorter condition can't
     #be aligned or trimmed, and would stop the whole segment there. A pair is as long as the shorter of it and the
     #single, less its gap, once the single is subtracted and it is shifted back
@@ -1357,8 +1411,8 @@ def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None
         "code": None, or the refusal's code (e.g. "E108"),
         "reason": "" or why it was refused or partial,
         "block": {"study_id", "block", "stage", "depth", "increment", "stim_lead"} (as far as it was read),
-        "segments": {"stim2": {"counts": average_conditions' counts, "cleaned": {output: clean_conditions' result}},
-                     ...},
+        "segments": {"stim2": {"counts": average_conditions' counts, "saturated": its saturated epochs,
+                               "cleaned": {output: clean_conditions' result}}, ...},
         "measures": a pandas DataFrame, one row per (stim contact, branch, condition, ERNA pair): study_id, block,
             depth, stim_contact ("stim2" ...), stim_lead, branch, condition, channel, lead, target, stimulating, then
             erna_measures' columns (rms, reason, n_peaks, freq, duration, latencies_*, amplitudes_*, intervals_*).
@@ -1401,14 +1455,15 @@ def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None
                 except ValueError as error: #EMG isn't measured: a short EMG stream mustn't stop the DBS
                     errors.warn(errors.NoUsableEmg, f"{segment_name}: {error}")
             outputs = preprocess_segment(raw, segment, layout["leads"], emg=emg)
-            averaged = average_conditions(outputs, segment, times, labels, study_id)
+            averaged = average_conditions(outputs, segment, times, labels, study_id, profile)
             if "single" not in averaged["averages"]["dbs_bipolar"]:
                 raise errors.NoSinglePulse(f"{segment_name} has no single-pulse average")
             gaps = pair_gaps(segment, times, labels)
             cleaned = {output: clean_conditions(averaged["averages"][output], gaps, raw.info["sfreq"], profile,
                                                 crop_ms=crop_ms)
                        for output in _CLEANED_OUTPUTS if output in averaged["averages"]}
-            out["segments"][segment_name] = {"counts": averaged["counts"], "cleaned": cleaned}
+            out["segments"][segment_name] = {"counts": averaged["counts"], "saturated": averaged["saturated"],
+                                             "cleaned": cleaned}
             #the ERNA is measured on the DBS bipolar pairs, for each branch the profile measures
             for branch in setting(profile, "measure_branches"):
                 if cleaned["dbs_bipolar"]["status"][branch] != "ok":
