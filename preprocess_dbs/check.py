@@ -22,10 +22,9 @@ from preprocess_dbs.pipeline import _stage1_front, _text, block_labels, check_st
 #do-not-use flags and the case status
 CLEAN_VERSION = 7
 
-#what the cortical profile needs before it can run: the units of the MOTIF plan (run/PIPELINE.md)
+#the profiles whose path isn't written yet, and what each still needs (run/PIPELINE.md)
 _NOT_BUILT = {
     "stage2": "its .dat gap labeller, its 12 pairs, its demean and its artifact step aren't written",
-    "cortical": "the pulse audit (M1), the train labeller (M2) and its path through run_block (M3) aren't written",
 }
 
 
@@ -205,33 +204,45 @@ def check_block(path, cases_dir=None) -> dict:
                 raise errors.NotACleanedFile(f"{Path(path).name}: {KIND_REASONS[kind]}")
             facts = report["facts"] = recording_facts(path)
             profile = report["profile"] = choose_profile(facts, read_motif_runs(cases_dir))
-            if profile != "stage1":
+            if profile == "cortical": #MOTIF and DLPFC: the same front checks as cortical.run_cortical
+                from preprocess_dbs.cortical import cortical_front
+                front = cortical_front(path, cases_dir, report["block"])
+                audit = front["audit"]
+                report["pulses"] = {"markers": audit["markers"], "probes": int(len(front["probes"])),
+                                    "dropped": dict(front["dropped"]), "audit_lag_ms": audit["lag_ms"]}
+            elif profile != "stage1":
                 check_streams(path, profile)
                 raise errors.ProfileNotBuilt(f"the {profile} profile fits, but {_NOT_BUILT[profile]}")
-            _, _, _, layout = _stage1_front(path, cases_dir, profile, report["block"])
-            report.update(dropped_streams=layout["dropped_streams"], rest=layout["rest"])
-            _, labels = block_labels(path, profile)
-            labels = np.asarray(labels, dtype=object)
-            for name, segment in layout["segments"].items():
-                seg_labels = labels[segment["pulses"]]
-                named = Counter(label for label in seg_labels if label)
-                report["segments"][name] = {"t1": segment["t1"], "t2": segment["t2"], "pulses": len(seg_labels),
-                                            "conditions": dict(sorted(named.items())),
-                                            "unlabelled": int(sum(1 for label in seg_labels if not label)),
-                                            "saturated": segment["saturated"], "gaps": segment["gaps"]}
-                #as average_conditions: a segment with no label at all is E202
-                if not named:
-                    raise errors.NoPulseLabels(f"none of {name}'s {len(seg_labels)} pulses has a label")
-                #a segment's last pulse has no next pulse to end its epoch, so a single there can't be averaged
-                if "single" not in set(seg_labels[:-1]):
-                    raise errors.NoSinglePulse(f"{name} has no single pulse before its last pulse, among its "
-                                               f"{len(seg_labels)} pulses")
+            else:
+                _check_stage1(path, cases_dir, profile, report)
             report.update(status="ready")
         except errors.ErnaError as error:
             report.update(status="waiting" if isinstance(error, errors.ProfileNotBuilt) else "refused",
                           code=error.code, reason=error.message, next_step=error.next_step)
     report["warnings"] = [str(w.message) for w in caught]
     return report
+
+
+def _check_stage1(path, cases_dir, profile, report):
+    #check_block's stage 1 questions: run_block's own front checks, then each segment's labels
+    _, _, _, layout = _stage1_front(path, cases_dir, profile, report["block"])
+    report.update(dropped_streams=layout["dropped_streams"], rest=layout["rest"])
+    _, labels = block_labels(path, profile)
+    labels = np.asarray(labels, dtype=object)
+    for name, segment in layout["segments"].items():
+        seg_labels = labels[segment["pulses"]]
+        named = Counter(label for label in seg_labels if label)
+        report["segments"][name] = {"t1": segment["t1"], "t2": segment["t2"], "pulses": len(seg_labels),
+                                    "conditions": dict(sorted(named.items())),
+                                    "unlabelled": int(sum(1 for label in seg_labels if not label)),
+                                    "saturated": segment["saturated"], "gaps": segment["gaps"]}
+        #as average_conditions: a segment with no label at all is E202
+        if not named:
+            raise errors.NoPulseLabels(f"none of {name}'s {len(seg_labels)} pulses has a label")
+        #a segment's last pulse has no next pulse to end its epoch, so a single there can't be averaged
+        if "single" not in set(seg_labels[:-1]):
+            raise errors.NoSinglePulse(f"{name} has no single pulse before its last pulse, among its "
+                                       f"{len(seg_labels)} pulses")
 
 
 def describe(report: dict) -> str:

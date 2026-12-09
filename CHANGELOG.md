@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Cortical-stimulation path (MOTIF, DLPFC; PROVISIONAL): `pulses.stim_audit` (markers vs artifacts),
+  `pulses.label_trains` (triplets and trains), `cortical.run_cortical` through `run_block` and `check_block`. New
+  codes E117 (pulse audit failed) and W601 (artifact peak unclear). Block files carry `stim_site`
+- `testing.make_cortical_block`: a made-up triplet recording with a known ERNA and artifact
+
 ## 0.2.0 (stage 1)
 
 UH stage 1 increment blocks run end to end, from a cleaned clean_dbs v7 file to one block file per block.

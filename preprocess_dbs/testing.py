@@ -314,3 +314,75 @@ def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: in
             "times": times, "labels": labels, "segments": segments, "stim_contacts": stim_contacts,
             "weights": weights, "bads": bads,
             "rest": rest if tdt else None}
+
+
+#the made-up cortical protocol: theta-burst triplets (three pulses 20 ms apart, a triplet every 200 ms), in trains of
+#triplets with pauses between, as MOTIF and DLPFC give them. Only the third pulse of a triplet is a probe (its next
+#pulse comes 180 ms later)
+TRIPLET_SPACING_S = 0.020
+TRIPLET_PERIOD_S = 0.200
+TRAIN_PAUSE_S = 3.0
+
+
+def make_cortical_block(path, fs: float = 50000.0, n_trains: int = 2, triplets: int = 10, noise_v: float = 1e-6,
+                        seed: int = 0, study_id: str = "MOTIF1", run_id: str = "run-synthetic") -> dict:
+    """
+    Writes a made-up cortical-stimulation recording (MOTIF or DLPFC) in the cleaned clean_dbs version 7 format: the
+    BrainVision layout of make_block (ecog, lead and emg streams, all at fs), theta-burst triplets, one unconfirmed
+    marker per pulse with nothing else known (count -1, period NaN), cohort "motif"
+    Input:
+    path: where to write the .h5 file
+    fs: every stream's sample rate (the real files are 50 kHz, five are 10 kHz)
+    n_trains, triplets: trains, and triplets per train (TRIPLET_SPACING_S, TRIPLET_PERIOD_S, TRAIN_PAUSE_S apart)
+    noise_v: white noise on every channel, in volts. Keep it above 0: the pulse audit scales each channel by its
+        median step, which is 0 on a noiseless channel
+    study_id, run_id: written as the subject and the block; the case tables must list them (motif_runs.csv,
+        motif_run_table.csv)
+    Returns: {"fs", "times" (every pulse, s, on the sample grid), "probes" (each triplet's third pulse), "weights"
+        (lead1_c<k>: k / 8, the ERNA's weight on each lead contact), "artifact_peak_s" (the artifact's positive peak
+        after its pulse, ARTIFACT_DELAY_S - _ARTIFACT_WIDTH_S)}
+    Each pulse adds artifact_scale(name) * artifact(t - pulse) on every channel and the ERNA on lead 1, as make_block
+    Not made: pairs, 30-pulse trains, saturation, recording gaps
+    """
+    from preprocess_dbs.to_mne import standard_name
+    make_block(path, "brainvision", n_reps=1, n_bursts=0, confirmed=False)
+    times, t = [], 1.0
+    for _ in range(n_trains):
+        for k in range(triplets):
+            times += [t + k * TRIPLET_PERIOD_S + j * TRIPLET_SPACING_S for j in range(3)]
+        t = times[-1] + TRAIN_PAUSE_S
+    times = np.round(np.array(times) * fs) / fs
+    n = int(round((times[-1] + 0.2) * fs))
+    rng = np.random.default_rng(seed)
+    weights = {f"lead1_c{k}": k / 8 for k in range(1, 9)}
+    with h5py.File(path, "r+") as f:
+        f["info"].attrs.update({"cohort": "motif", "subject": study_id, "block": run_id})
+        for name in ("ecog", "lead", "emg"):
+            g = f["streams"][name]
+            names = [x.decode() for x in g["channel_names"][:]]
+            groups = [x.decode() for x in g["channel_group"][:]]
+            contacts = [x.decode() for x in g["channel_contact"][:]]
+            standard = [standard_name(a, b, c) for a, b, c in zip(names, groups, contacts)]
+            rows = [i for i, s in enumerate(standard) if s in weights]
+            data = _add_pulses(np.zeros((len(names), n)), fs, times, np.array([artifact_scale(s) for s in standard]),
+                               np.array([weights[standard[i]] for i in rows]), rows)
+            data += rng.normal(0, noise_v, data.shape)
+            del g["data"]
+            g.create_dataset("data", data=data.astype(np.float32), chunks=(len(names), min(65536, n)),
+                             compression="gzip", compression_opts=1)
+            g.attrs["fs"] = fs
+        del f["stim"]
+        stim = f.create_group("stim")
+        m = len(times)
+        stim.create_dataset("time", data=times)
+        stim.create_dataset("time_clock", data=times)
+        stim.create_dataset("confirmed", data=np.zeros(m, dtype=np.int8))
+        stim.create_dataset("channel", data=-np.ones(m, dtype=np.int64))
+        stim.create_dataset("amplitude_ua", data=np.full(m, np.nan))
+        stim.create_dataset("count", data=-np.ones(m, dtype=np.int64))
+        stim.create_dataset("period_ms", data=np.full(m, np.nan))
+        stim.create_dataset("voice", data=np.array([b""] * m, dtype=object), dtype=h5py.string_dtype("ascii"))
+        stim.create_dataset("source", data=np.array([b"R15"] * m, dtype=object), dtype=h5py.string_dtype("ascii"))
+        stim.create_dataset("marker_lag_ms", data=np.full(m, 0.0))
+    return {"fs": fs, "times": times, "probes": times[2::3], "weights": weights,
+            "artifact_peak_s": ARTIFACT_DELAY_S - _ARTIFACT_WIDTH_S}

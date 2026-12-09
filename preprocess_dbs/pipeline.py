@@ -230,16 +230,18 @@ def setting(profile: str, name: str):
 
 
 def _confirmed_only(profile: str) -> bool:
-    #what the profile's pulse_rows means for stim_times and to_mne. "audited" waits for the pulse audit (unit M1)
+    #what the profile's pulse_rows means for stim_times and to_mne. "audited" is read only by the cortical path
+    #(cortical.cortical_front runs pulses.stim_audit and refuses a file that fails it, then reads every row); a path
+    #that reaches here doesn't run the audit, so it stops
     rows = setting(profile, "pulse_rows")
     #fails loudly on a typo: any other word read as "all" would let unconfirmed pulses in
     if rows not in ("all", "confirmed", "audited"):
         raise errors.UnknownProfile(f"the {profile} profile's pulse_rows is {rows!r}: it must be 'all', 'confirmed' "
                                     "or 'audited'")
     if rows == "audited":
-        raise errors.SettingNotChosen(f"the {profile} profile takes audited pulses, and the pulse audit isn't written "
-                                      "yet, so its unconfirmed pulses can't be checked",
-                                      next_step="wait for the pulse audit (unit M1), or run on confirmed pulses only")
+        raise errors.SettingNotChosen(f"the {profile} profile takes audited pulses, and only the cortical path runs "
+                                      "the pulse audit, so its unconfirmed pulses can't be checked here",
+                                      next_step="run it through the cortical path, or on confirmed pulses only")
     return rows == "confirmed"
 
 
@@ -1404,7 +1406,8 @@ def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None
         attributes give the study (subject), block and stage
     cases_dir: the folder holding the case tables blocks.csv (study_id, block, stage, leads_in_place, stim_contacts,
         status) and cases.csv (study_id, target1, target2), as clean_dbs writes them
-    profile: a PROFILES name; only "stage1" runs today (segment_block and clean_conditions refuse the others)
+    profile: a PROFILES name; "stage1" runs here, "cortical" in cortical.run_cortical (same result dict), "stage2"
+        is refused (segment_block and clean_conditions refuse it)
     crop_ms: passed to clean_conditions. None: her current end rule; 45: her June rule
     Returns: {
         "status": "done", "partial" (it ran, but a branch the profile measures didn't run for some segment, e.g. no
@@ -1436,6 +1439,9 @@ def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None
     import pandas as pd
     #a caller's mistake, not the block's: an unknown profile raises here instead of becoming a refusal
     setting(profile, "block_split")
+    if profile == "cortical": #MOTIF and DLPFC: its own path (cortical.py), the same result dict
+        from preprocess_dbs.cortical import run_cortical
+        return run_cortical(h5_path, cases_dir, crop_ms=crop_ms)
     try:
         from analyze_dbs import erna
     except ImportError as error:

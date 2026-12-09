@@ -197,9 +197,9 @@ class UnusableStream(ErnaError):
 
 class ProfileNotBuilt(ErnaError):
     """A profile fits the recording, but its path through the pipeline isn't written yet (check.check_block): stage 2
-    and cortical stimulation today."""
+    today."""
     code = "E114"
-    next_step = "wait for that profile's units (stage 2; MOTIF units M1 to M6), or run it by hand"
+    next_step = "wait for that profile's units (stage 2, Phase D/E), or run it by hand"
 
 
 class UnknownLeadModel(ErnaError):
@@ -215,6 +215,14 @@ class FlagTableUnreadable(ErnaError):
     or has columns of different lengths (pipeline.block_flags)."""
     code = "E116"
     next_step = "re-clean the recording with clean_dbs version 7, which writes every flag table whole"
+
+
+class PulseAuditFailed(ErnaError):
+    """A profile that may use unconfirmed pulses only after the pulse audit (pulses.stim_audit) found a marker with
+    no artifact, a duplicate marker, or an artifact with no marker."""
+    code = "E117"
+    next_step = ("look at the audit's missing and unmarked lists; a rule for running such a recording anyway (drop the "
+                 "affected groups) is Garrett's call")
 
 
 class RestNotUsable(ErnaWarning):
@@ -368,3 +376,10 @@ class ConditionLeftOut(ErnaWarning):
     code = "W502"
     next_step = ("check the condition's epoch length (condition_windows) against the alignment window, the 2 ms trim "
                  "and the demean windows, and any artifact peaks passed in for the trim")
+
+
+class ArtifactLagUnclear(ErnaWarning):
+    """The cortical path couldn't find a clear artifact peak 0 to 1 ms after the markers on the lead (its peak isn't
+    5 times the quiet stretch before the marker), so time 0 falls back on the pulse audit's first artifact step."""
+    code = "W601"
+    next_step = "check the lead's probe average by eye; the epochs may sit up to a few tenths of a ms off the peak"

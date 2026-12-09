@@ -18,11 +18,14 @@ config_hash, commit and release to the root attributes (version 1 had none; no v
                                    rule), input_file (the cleaned file's name, no folder), input_clean_version (-1
                                    when the run stopped before the file was checked),
                                    status ("done", "partial", "refused"), code ("" or e.g. "E108"), reason
-    /block                  attrs  study_id, block, stage, depth, increment, stim_lead, lead_model, target1, target2
-                                   (as far as read; a refused block can stop before some are known: missing ones are
-                                   absent). target1/target2 are cases.csv's targets of lead 1 and lead 2
-    /segments/<stim>        one group per stim contact segment ("stim2", "stim3", "stim4"); none when refused, even
-                            if some segments ran before the refusal
+    /block                  attrs  study_id, block, stage, depth, increment, stim_lead, lead_model, target1, target2,
+                                   stim_site (as far as read; a refused block can stop before some are known: missing
+                                   ones are absent). target1/target2 are cases.csv's targets of lead 1 and lead 2.
+                                   Cortical stimulation (MOTIF, DLPFC): block is the run ID, stim_site the stimulated
+                                   strip's site and target1 the recording target, both from motif_run_table.csv
+    /segments/<stim>        one group per stim contact segment ("stim2", "stim3", "stim4"; cortical stimulation: one,
+                            named after the stim site); none when refused, even if some segments ran before the
+                            refusal
         counts/<output>     datasets condition (text), labelled (int), averaged (int): average_conditions' counts
         saturated           datasets condition (text), epochs (int), channels (text, ";"-joined): epochs that overlap
                             a saturation flag (empty datasets when none)
@@ -53,7 +56,8 @@ import numpy as np
 BLOCK_FILE_VERSION = 2
 #the outputs written by default: the ERNA is measured on the DBS bipolar pairs. Others can be asked for
 DEFAULT_OUTPUTS = ("dbs_bipolar",)
-_BLOCK_KEYS = ("study_id", "block", "stage", "depth", "increment", "stim_lead", "lead_model", "target1", "target2")
+_BLOCK_KEYS = ("study_id", "block", "stage", "depth", "increment", "stim_lead", "lead_model", "target1", "target2",
+               "stim_site")
 _TEXT = h5py.string_dtype("utf-8")
 
 
