@@ -1,9 +1,15 @@
 """Puts the stage 1 steps in order for one block, and holds the settings each stage runs with (PROFILES)."""
+import warnings
+from collections import Counter
 import h5py # reads the cleaned .h5 files from clean_dbs
 import mne
 import numpy as np
 from pathlib import Path # Path objects handle file paths (check they exist, get the file name, ...)
 from preprocess_dbs.pulses import stim_times
+from preprocess_dbs.pulses import classify_pulses
+from preprocess_dbs.pulses import _pair_position
+from preprocess_dbs.epoch import average_segment
+from preprocess_dbs import conditions
 from preprocess_dbs.segment import split_by_stim_contact
 from preprocess_dbs.segment import rest_window
 from preprocess_dbs.segment import stim_contact
@@ -574,3 +580,134 @@ def preprocess_segment(raw: mne.io.BaseRaw, segment: dict | None, leads: list[st
     outputs = {"dbs_bipolar": dbs_bipolar, "dbs_commonavg": dbs_commonavg,
                "ecog_bipolar": ecog_bipolar, "ecog_commonavg": ecog_commonavg, "emg": emg_out}
     return {key: (None if out is None else detrend_segment(out)) for key, out in outputs.items()}
+
+
+def block_labels(h5_path, profile="stage1"):
+    """
+    Names every pulse of a block's stim table with its condition, with the labeller the profile names
+    Input:
+    h5_path: a cleaned h5 file from clean_dbs
+    profile: the PROFILES entry the block runs under (default "stage1", whose labeller is "count_period":
+        pulses.classify_pulses on each row's count and period)
+    Returns: (times, labels): the stim table's time column in s and one label per row ("single", "paired_0.45_1",
+        "burst_3", ... or "" for a pulse it can't name). Every row, confirmed or not, so the rows line up with
+        segment_block's segment["pulses"]
+    Raises errors.WrongProfile (E105) for a labeller that isn't written yet (stage 2's "dat_gaps", the cortical
+        "trains"), errors.SettingNotChosen (E104) for one nobody has chosen, errors.NoPulseLabels (E202) if no pulse gets
+        a label (a BrainVision table passed as stage 1, for example), KeyError if the file has no stim table
+    Never falls back to another labeller (pulses.label_by_timing): which one runs is the profile's choice
+    classify_pulses warns about each group it can't name; those warnings come through, and average_conditions counts
+    the blank labels in each segment
+    """
+    labeller = setting(profile, "labeller")
+    if labeller != "count_period":
+        raise errors.WrongProfile(f"the {profile} profile's labeller is {labeller!r}, which isn't written yet")
+    with h5py.File(h5_path, "r") as f:
+        if "stim" not in f:
+            raise KeyError(f"{h5_path} has no stim table (cleaned with an old clean_dbs version?)")
+        s = f["stim"]
+        times, counts, periods = s["time"][:], s["count"][:], s["period_ms"][:]
+        voices = s["voice"][:] if "voice" in s else None
+    labels = classify_pulses(counts, periods, times, voices=voices)
+    if len(labels) and not any(labels):
+        raise errors.NoPulseLabels(f"none of the {len(labels)} pulses in {Path(h5_path).name} could be named from "
+                                   "its count and period")
+    return times, labels
+
+
+def average_conditions(outputs: dict, segment: dict, times, labels, study_id: str) -> dict:
+    """
+    Averages every condition of one segment, in every signal version preprocess_segment made: Sarah's parse.m for one
+    stim contact (parse.m:242-430 in her current copy). The epochs run from 2 ms before each pulse to just before the
+    next (epoch.condition_windows); each epoch loses its own mean, then the average loses its mean about 2 to 4 ms after
+    the pulse (epoch.average_condition, open question Q6)
+    Input:
+    outputs: preprocess_segment's dict, {"dbs_bipolar": Raw, "dbs_commonavg": Raw, ..., "emg": Raw or None}. A None
+        output (no usable ECoG or EMG) is skipped
+    segment: segment_block's dict for this segment (its "pulses" rows are used)
+    times, labels: block_labels' result for the whole block
+    study_id: e.g. "uh3021". uh3001 and uh3006 had doubled stimulator periods, so their pairs keep a fixed tail after the
+        second pulse (conditions.is_doubled, conditions.doubled_pair_tail)
+    Returns: {"averages": {output name: {condition: MNE Evoked}}, "counts": {output name: {condition: (labelled,
+        averaged)}}}
+        "counts" has every condition named in the segment (second pulses of pairs aside, as they sit in the first
+        pulse's epoch), per output: how many of the segment's pulses carry its label and how many were averaged.
+        Fewer are averaged when an epoch runs past the end of the output's data, none when a condition gets no window
+        (its pulses all come last or before a pause) or its average can't be used (then it isn't in "averages")
+    Warns errors.UnlabelledPulses (W201) with the number of the segment's pulses that have no label (left out),
+        errors.EpochsDropped (W401) naming each output and condition that averaged fewer pulses than it labels (MNE's
+        own "too close to the edge" warnings are replaced by that one), errors.UnusableAverage (W402) for an average
+        with no epochs or with NaN in it, which is left out
+    Raises errors.NoPulseLabels (E202) if none of the segment's pulses has a label, errors.PulseLabelMismatch (E201)
+        if an output's pulse marks aren't the segment's pulses (a different count, from label_pulses, or the same
+        count at different times), ValueError if outputs holds no signal at all
+    Differences from Sarah's code:
+        - she gives a pair or burst that ends a segment a fixed length (249.98 ms after a burst, 49.89 ms after a
+          pair's second pulse, current parse.m:196-199, 259-263) and always skips the last pulse of the segment's last
+          plain burst (parse.m:391-392), even when data follows it. Here a condition's window comes from its next
+          pulse, and an epoch that runs past the output's data is dropped by MNE and counted. The two agree on uh3021
+          (its last burst_10 is the segment's last group, and its 250 ms window runs past the last pulse + 50 ms), but
+          a segment whose last burst isn't its last group keeps that burst_10 here. Method or bug is open (on the list
+          for Garrett)
+        - each condition's epochs share its shortest window (see epoch.condition_windows)
+    Run on real data: uh3021 increment1 depth1 stim2 (lengths in the test). Not run on a doubled-period patient's block,
+    a second-lead block or any other cohort: stage 2 and cortical stimulation stop earlier, at block_labels
+    """
+    if not any(raw is not None for raw in outputs.values()):
+        raise ValueError("outputs holds no signal (every entry is None): nothing to average")
+    rows = np.asarray(segment["pulses"])
+    seg_times = np.asarray(times, dtype=float)[rows]
+    seg_labels = [labels[i] for i in rows]
+    #fails loudly: nothing to average. Checked here too, as a segment can be all blank in a block that isn't
+    if not any(seg_labels):
+        raise errors.NoPulseLabels(f"none of this segment's {len(seg_labels)} pulses has a label")
+    blank = sum(1 for label in seg_labels if label == "")
+    if blank:
+        errors.warn(errors.UnlabelledPulses, f"{blank} of this segment's {len(seg_labels)} pulses have no label and "
+                                             "are left out of the averages")
+    pair_tail = conditions.doubled_pair_tail if conditions.is_doubled(study_id) else None
+
+    averages = {}
+    for name, raw in outputs.items():
+        if raw is None:
+            continue
+        #label_pulses checks the count of pulse marks. Check their times too, so the same number of different pulses
+        #(another voice, or rows from another segment) can't take these labels. Marks count from the Raw's first sample,
+        #which to_mne puts at most one sample before the segment's t1
+        marks = np.asarray(raw.annotations.onset)[np.asarray(raw.annotations.description) == "stim"]
+        if len(marks) == len(seg_times):
+            off = np.abs((marks - marks[0]) - (seg_times - seg_times[0])).max() if len(marks) else 0.0
+            start = abs(marks[0] - (seg_times[0] - segment["t1"])) if len(marks) else 0.0
+            sample = 1 / raw.info["sfreq"]
+            if off > sample or start > 2 * sample:
+                raise errors.PulseLabelMismatch(f"{name}'s pulse marks aren't at this segment's pulse times (up to "
+                                                f"{max(off, start) * 1000:.3f} ms apart), so the labels would land on "
+                                                "the wrong pulses")
+        #MNE drops an epoch that runs past the data, and make_epochs warns once per condition. Those are counted below
+        #instead, once for the segment
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*too close to the edge of the Raw.*")
+            averages[name] = average_segment(raw, seg_times, seg_labels, pair_tail=pair_tail)
+
+    #an average with no epochs, or a window too short for the 4-6 ms baseline, comes back as NaN: left out, with W402
+    unusable = []
+    for name, by_condition in averages.items():
+        for condition in list(by_condition):
+            evoked = by_condition[condition]
+            if evoked.nave == 0 or not np.all(np.isfinite(evoked.data)):
+                unusable.append(f"{name} {condition}")
+                del by_condition[condition]
+    if unusable:
+        errors.warn(errors.UnusableAverage, f"left out, no epochs or NaN in the average: {', '.join(unusable)}")
+
+    #Counter counts how many times each label appears. A pair's second pulse is averaged inside its first's epoch
+    labelled = Counter(label for label in seg_labels if label and _pair_position(label) != 2)
+    counts = {name: {condition: (n, by_condition[condition].nave if condition in by_condition else 0)
+                     for condition, n in labelled.items()}
+              for name, by_condition in averages.items()}
+    short = [f"{name} {condition} {c[1]} of {c[0]}" for name, by_condition in counts.items()
+             for condition, c in sorted(by_condition.items()) if c[1] < c[0]]
+    if short:
+        errors.warn(errors.EpochsDropped, f"averaged fewer pulses than labelled: {'; '.join(short)}")
+    return {"averages": averages, "counts": counts}
+

@@ -147,6 +147,21 @@ class PulseLabelMismatch(ErnaError):
                  "setting, and the same segment rows")
 
 
+class NoPulseLabels(ErnaError):
+    """None of the pulses (of a block or a segment) could be named with a condition (pipeline.block_labels,
+    pipeline.average_conditions)."""
+    code = "E202"
+    next_step = ("check that the block's profile fits its pulse table: classify_pulses needs a count and a period per "
+                 "pulse (TDT). A BrainVision table needs its own labeller")
+
+
+class UnlabelledPulses(ErnaWarning):
+    """Some of a segment's pulses have no condition and are left out of the averages (pipeline.average_conditions)."""
+    code = "W201"
+    next_step = ("nothing if these are the leftover pulses classify_pulses warned about. If many are missing, check the "
+                 "block's pulse table and its stim protocol")
+
+
 #--- segments and rereferencing (E3xx, W3xx) ---
 
 class LeadNotInLeads(ErnaError):
@@ -173,6 +188,25 @@ class NoUsableEmg(ErnaWarning):
     """Every EMG channel is do-not-use, so the segment has no EMG output (pipeline.preprocess_segment)."""
     code = "W302"
     next_step = "nothing for the ERNA measures, which don't use EMG. Check the do-not-use sheet if EMG was expected"
+
+
+#--- epochs and averages (E4xx, W4xx) ---
+
+class EpochsDropped(ErnaWarning):
+    """A condition averaged fewer pulses than carry its label, because an epoch ran past the segment's data
+    (pipeline.average_conditions)."""
+    code = "W401"
+    next_step = ("expected for the last burst_10 of a segment, which Sarah's code skips too (current parse.m:391-392). "
+                 "For any other condition, check the segment's data window against its last pulses, and the "
+                 "condition_windows warnings for a condition that got no window at all")
+
+
+class UnusableAverage(ErnaWarning):
+    """A condition's average has no epochs or holds NaN (a window too short for the baseline), so it is left out
+    (pipeline.average_conditions)."""
+    code = "W402"
+    next_step = ("check the condition's window (condition_windows) and how many of its epochs survived. Its waveform "
+                 "can't be used for de-artifacting or measures")
 
 
 #--- de-artifacting (E5xx) ---
