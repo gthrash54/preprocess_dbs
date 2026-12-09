@@ -196,3 +196,44 @@ def test_mark_bad_stim_contact_leaves_input_alone():
     stim3 = mark_bad_stim_contact(raw, "stim3", 1)
     assert raw.info["bads"] == []
     assert stim2.info["bads"] == ["lead1_c2"] and stim3.info["bads"] == ["lead1_c3"]
+
+
+def test_more_than_two_cable_moves_is_refused():
+    #a 5 s pause inside contact 4's run gives 3 pauses. The lab would call everything after the second stim4
+    #(preprocess.m:361), mislabelling nothing here but the wrong run if the pause fell in contact 3's run. Refused
+    times = np.concatenate([_pulses(), _pulses(start=0.0)[:5] + 26.0]) #a 4th run 5.4 s after the 3rd
+    with pytest.raises(ValueError, match=r"found 3 cable moves .*after pulses 4, 9, 14"):
+        split_by_stim_contact(times)
+
+
+def test_rest_with_impedance_checks_inside_the_recording_is_unchanged():
+    #first pulse at 30 s, check at 3 s, recording 0-60 s: rest from 12 s to 29.5 s, no warning
+    times = _pulses(start=30.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert rest_window(times, [3.0], recording=(0.0, 60.0)) == pytest.approx((12.0, 29.5))
+
+
+@pytest.mark.parametrize("check", [75.0, -2.0]) #after the end, before the start
+def test_impedance_check_outside_the_recording_gives_no_rest_with_a_warning(check):
+    from preprocess_dbs import errors
+    times = _pulses(start=30.0)
+    with pytest.warns(errors.RestNotUsable, match=r"\[W101\] 1 of 2 impedance check times lie outside"):
+        assert rest_window(times, [3.0, check], recording=(0.0, 60.0)) is None
+    #without the recording the late check would silently give None, the early one a rest that starts at 12 s
+    assert rest_window(times, [3.0, check]) == (None if check > 0 else pytest.approx((12.0, 29.5)))
+
+
+def test_rest_counts_its_first_second_from_the_recordings_start():
+    #a recording that starts at 10 s: rest without checks starts at 11 s, not 1 s (before any sample)
+    assert rest_window(_pulses(start=30.0), recording=(10.0, 60.0)) == pytest.approx((11.0, 29.5))
+
+
+def test_impedance_check_at_the_span_ends():
+    from preprocess_dbs import errors
+    times = _pulses(start=30.0)
+    #at the start: the first sample, inside
+    assert rest_window(times, [0.0], recording=(0.0, 60.0)) == pytest.approx((9.0, 29.5))
+    #at the end: start + samples / fs is just past the last sample, outside
+    with pytest.warns(errors.RestNotUsable):
+        assert rest_window(times, [60.0], recording=(0.0, 60.0)) is None

@@ -1,6 +1,7 @@
 import warnings # python's built-in way to print a warning without stopping the program
 import numpy as np # numpy = arrays and math on whole arrays at once; "np" is the usual short name
 import scipy.signal # scipy.signal = signal processing tools (filters, detrend, resample)
+from preprocess_dbs import errors
 
 
 #"gap_s = 3.0" is a default argument: if the caller doesn't pass gap_s, it is 3.0
@@ -30,10 +31,13 @@ def split_by_stim_contact(times, gap_s = 3.0):
         #two strings side by side ("..." "...") are joined into one
         raise ValueError(f"found {len(moves)} cable moves (pauses > {gap_s} s), expected 2 (stim2 to stim3 and stim3 to stim4); "
                          "can't tell which pulses belong to which contact")
+    #more than 2: the lab uses the first 2 and calls everything after the second stim4 (preprocess.m:361). A third
+    #pause means a pause inside a run, or a fourth contact, and either way the later runs would get the wrong contact.
+    #Deliberate difference: refuse, so the block waits for an override instead of being measured under a wrong label
     if len(moves) > 2:
-        #warnings.warn prints the message but lets the code keep going (unlike raise)
-        warnings.warn(f"found {len(moves)} cable moves (pauses > {gap_s} s), expected 2; using the first 2 and treating "
-                      "everything after the second as stim4, as the lab does (preprocess.m:361)")
+        raise ValueError(f"found {len(moves)} cable moves (pauses > {gap_s} s, after pulses "
+                         f"{', '.join(str(int(m)) for m in moves)}), expected 2; the lab would call everything after "
+                         "the second stim4 (preprocess.m:361), which mislabels the later runs if a pause fell inside one")
     #np.arange(n) = 0, 1, ..., n-1
     rows = np.arange(len(times)) # pulse numbers 0, 1, 2 ...
     #the lab keeps a lone first pulse in stim2 (start_pts(1) = first pulse, preprocess.m:361); we drop it, because
@@ -63,19 +67,35 @@ def split_by_stim_contact(times, gap_s = 3.0):
 
 
 #impedance_times=() defaults to an empty tuple, meaning "no impedance checks"
-def rest_window(times, impedance_times=()):
+def rest_window(times, impedance_times=(), recording=None):
     """
     Input:
     times: pulse onsets in s (from stim_times)
     impedance_times: when impedance checks happened in this block, in s (empty if none)
+    recording: optional (start, end) of the recording in s, end being start + samples / fs (just past the last
+        sample). When given, rest without a check starts 1 s after the recording's start, not 1 s after 0, and an
+        impedance check logged before the start or at or after the end gives no rest and a RestNotUsable warning
+        (W101): its time is on another clock, so where its after-effect ends isn't known. Without the check, a check
+        logged after the end silently pushes rest past the first pulse (None), and one logged before the start lets
+        rest begin where the check may still be running
     Returns: (t1, t2) of the rest window in s, or None if there isn't enough time before the first pulse
+    Difference from Sarah's code: she has no such check (her impedance table is matched by block name)
     """
+    #0 an impedance check the recording doesn't contain: no rest, said out loud
+    checks = np.asarray(impedance_times, dtype=float)
+    if recording is not None and len(checks):
+        outside = checks[(checks < recording[0]) | (checks >= recording[1])]
+        if len(outside):
+            errors.warn(errors.RestNotUsable, f"{len(outside)} of {len(checks)} impedance check times lie outside the "
+                        f"recording ({recording[0]:.3f}-{recording[1]:.3f} s), e.g. {outside[0]:.3f} s, so no rest window")
+            return None
     #1 where rest starts: 1s in or 9s after the last impedance check
     #lab: preprocess.m:364-390, only the else branch ever runs (its comments describe the dead branch)
     #(an impedance check passes a small test current through the contacts, so the signal right after it isn't clean rest;
     #the lab's code doesn't say why it chose 1 s and 9 s)
     if len(impedance_times) == 0:
-        start = 1 # 1 second in
+        #1 second in: on TDT the recording starts at 0, so this is her rule; a recording that starts later counts from there
+        start = 1 + (recording[0] if recording is not None else 0)
     else:
         start = max(impedance_times) + 9 # 9 seconds after the last impedance check
 

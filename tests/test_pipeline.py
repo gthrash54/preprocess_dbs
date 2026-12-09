@@ -41,7 +41,9 @@ def _fake_block(path, times=None, impedance=None, flags=True, confirmed=None,
         if streams is not None:
             st = f.create_group("streams")
             for name, kind in streams:
-                st.create_group(name).attrs["type"] = kind
+                g = st.create_group(name)
+                g.attrs.update({"type": kind, "fs": 10.0, "start_time": 0.0})
+                g.create_dataset("data", data=np.zeros((1, 1000), dtype=np.float32)) #100 s, for recording_span
     return path
 
 
@@ -301,8 +303,9 @@ def test_a_recording_holding_only_the_absent_lead_raises():
 
 def test_one_lead_in_place_stimulates_lead1_and_leaves_out_lead2(tmp_path):
     block = segment_block(_fake_block(tmp_path / "b.h5"), 1)
-    assert list(block) == ["streams", "leads", "stim_lead", "absent_channels", "segments", "rest"]
+    assert list(block) == ["streams", "dropped_streams", "leads", "stim_lead", "absent_channels", "segments", "rest"]
     assert block["streams"] == {"ecos": "lfp", "emgg": "emg"}
+    assert block["dropped_streams"] == {"mic_": "audio"} #named, so a report can say what wasn't read
     assert block["leads"] == ["lead1"]
     assert block["stim_lead"] == 1
     assert block["absent_channels"] == LEAD2
@@ -313,7 +316,8 @@ def test_one_lead_in_place_stimulates_lead1_and_leaves_out_lead2(tmp_path):
                 "stim4": (40.40 - 0.002, 40.60 + 0.05, [10, 11, 12, 13, 14], "lead1_c4")}
     for name, (t1, t2, pulses, contact) in expected.items():
         segment = block["segments"][name]
-        assert list(segment) == ["name", "t1", "t2", "pulses", "stim_lead", "stim_contact"]
+        assert list(segment) == ["name", "t1", "t2", "pulses", "stim_lead", "stim_contact", "saturated", "gaps"]
+        assert segment["saturated"] == [] and segment["gaps"] == [] #no flags in this file
         assert segment["name"] == name
         assert segment["t1"] == pytest.approx(t1)
         assert segment["t2"] == pytest.approx(t2)

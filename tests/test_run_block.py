@@ -12,13 +12,14 @@ PAIRS = ["lead1_c3-lead1_c2", "lead1_c4-lead1_c3", "lead1_c2-lead1_c4", "lead1_c
          "lead1_c5-lead1_c7", "lead1_c8-lead1_c567"]
 
 
-def _cases(folder, block="increment1_depth1", stim_contacts="2-3-4", status="match", target1="STN"):
+def _cases(folder, block="increment1_depth1", stim_contacts="2-3-4", status="match", target1="STN",
+           lead_model="medtronic_directional_8"):
     #a case-table folder with the made-up block's rows, in clean_dbs's columns
     folder.mkdir(exist_ok=True)
     pd.DataFrame([{"study_id": "synthetic", "block": block, "stage": "stage1", "target": "STN", "leads_in_place": "1",
                    "stim_contacts": stim_contacts, "status": status}]).to_csv(folder / "blocks.csv", index=False)
-    pd.DataFrame([{"study_id": "synthetic", "target1": target1, "target2": ""}]).to_csv(folder / "cases.csv",
-                                                                                       index=False)
+    pd.DataFrame([{"study_id": "synthetic", "target1": target1, "target2": "",
+                   "lead_model": lead_model}]).to_csv(folder / "cases.csv", index=False)
     return folder
 
 
@@ -37,7 +38,8 @@ def test_the_made_up_block_runs_to_measures(made_up):
     path, result = made_up
     assert (result["status"], result["code"], result["reason"]) == ("done", None, "")
     assert result["block"] == {"study_id": "synthetic", "block": "increment1_depth1", "stage": "stage1",
-                               "depth": "depth1", "increment": 1, "stim_lead": "lead1"}
+                               "depth": "depth1", "increment": 1, "stim_lead": "lead1",
+                               "lead_model": "medtronic_directional_8"}
     assert set(result["segments"]) == {"stim2", "stim3", "stim4"}
     measures = result["measures"]
     #her 7 pairs less the ones that hold the segment's stim contact (dropped), both branches, every condition

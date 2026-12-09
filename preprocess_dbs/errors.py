@@ -202,6 +202,47 @@ class ProfileNotBuilt(ErnaError):
     next_step = "wait for that profile's units (stage 2; MOTIF units M1 to M6), or run it by hand"
 
 
+class UnknownLeadModel(ErnaError):
+    """The study's lead model in cases.csv is blank, or isn't one whose contact layout the profile's pairs fit
+    (pipeline.LEAD_LAYOUTS)."""
+    code = "E115"
+    next_step = ("fill in lead_model for the study in cases.csv. A new model needs its contact layout added to "
+                 "pipeline.LEAD_LAYOUTS, and a layout other than 1-3-3-1 needs its own pairs first")
+
+
+class FlagTableUnreadable(ErnaError):
+    """The cleaned file's /flags group is missing, or a flag table (saturation_<stream>, new_segments) lacks a column
+    or has columns of different lengths (pipeline.block_flags)."""
+    code = "E116"
+    next_step = "re-clean the recording with clean_dbs version 7, which writes every flag table whole"
+
+
+class RestNotUsable(ErnaWarning):
+    """The block's rest window can't be placed: an impedance check logged outside the recording, so where its after
+    effect ends isn't known (segment.rest_window)."""
+    code = "W101"
+    next_step = ("nothing for the ERNA measures, which don't use rest. If rest is needed, check the impedance table "
+                 "in the cleaned file against the recording's clock")
+
+
+class SaturatedChannels(ErnaWarning):
+    """clean_dbs's saturation flags fall inside a segment's window: a channel sat flat at its own maximum or minimum
+    for 1 ms or more, the sign of the amplifier hitting its ceiling, though only a channel flat for the whole block is
+    checked against the rail (pipeline.segment_block). The signal is kept; whether to drop the epochs that overlap is
+    a later choice."""
+    code = "W102"
+    next_step = ("look at those channels over the flagged times. If a channel of a pair the ERNA uses was clipped, "
+                 "the averages of epochs overlapping it are suspect")
+
+
+class RecordingGap(ErnaWarning):
+    """A BrainVision recording restarted after missing data inside a segment's window (clean_dbs's flags/new_segments,
+    pipeline.segment_block). Epochs across the restart span missing time."""
+    code = "W103"
+    next_step = ("check the epochs around the restart; an epoch that spans it holds samples that weren't recorded "
+                 "next to each other")
+
+
 #--- pulses and labels (E2xx) ---
 
 class PulseLabelMismatch(ErnaError):

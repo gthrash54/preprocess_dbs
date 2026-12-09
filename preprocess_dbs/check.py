@@ -181,8 +181,11 @@ def check_block(path, cases_dir=None) -> dict:
         "code", "reason", "next_step": None and "" when ready; otherwise the error's code, message and next step,
         "profile": the chosen profile or None,
         "facts": recording_facts' dict (empty if the file couldn't be read),
-        "block": {study_id, block, stage, depth, increment, stim_lead} as far as a stage 1 block was read,
-        "segments": stage 1 only, {"stim2": {"t1", "t2", "pulses", "conditions": {label: pulses}, "unlabelled"}, ...},
+        "block": {study_id, block, stage, depth, increment, lead_model, stim_lead} as far as a stage 1 block was read,
+        "segments": stage 1 only, {"stim2": {"t1", "t2", "pulses", "conditions": {label: pulses}, "unlabelled",
+            "saturated" and "gaps" (segment_block's flags inside the window)}, ...},
+        "dropped_streams": {name: type} of the streams the steps don't read (stage 1 only),
+        "rest": the rest window (t1, t2) or None (stage 1 only),
         "warnings": the text of every warning the checks raised (unnamed pulse groups, odd pauses ...)
     }
     The checks for a stage 1 block are run_block's own (pipeline._stage1_front), then the labels: a segment with no
@@ -192,7 +195,8 @@ def check_block(path, cases_dir=None) -> dict:
     Raises nothing for a recording's problems; a bug or an unreadable case table (FileNotFoundError) still raises
     """
     report = {"path": str(path), "kind": None, "status": "refused", "code": None, "reason": "", "next_step": "",
-              "profile": None, "facts": {}, "block": {}, "segments": {}, "warnings": []}
+              "profile": None, "facts": {}, "block": {}, "segments": {}, "dropped_streams": {}, "rest": None,
+              "warnings": []}
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         try:
@@ -205,6 +209,7 @@ def check_block(path, cases_dir=None) -> dict:
                 check_streams(path, profile)
                 raise errors.ProfileNotBuilt(f"the {profile} profile fits, but {_NOT_BUILT[profile]}")
             _, _, _, layout = _stage1_front(path, cases_dir, profile, report["block"])
+            report.update(dropped_streams=layout["dropped_streams"], rest=layout["rest"])
             _, labels = block_labels(path, profile)
             labels = np.asarray(labels, dtype=object)
             for name, segment in layout["segments"].items():
@@ -212,7 +217,8 @@ def check_block(path, cases_dir=None) -> dict:
                 named = Counter(label for label in seg_labels if label)
                 report["segments"][name] = {"t1": segment["t1"], "t2": segment["t2"], "pulses": len(seg_labels),
                                             "conditions": dict(sorted(named.items())),
-                                            "unlabelled": int(sum(1 for label in seg_labels if not label))}
+                                            "unlabelled": int(sum(1 for label in seg_labels if not label)),
+                                            "saturated": segment["saturated"], "gaps": segment["gaps"]}
                 #as average_conditions: a segment with no label at all is E202
                 if not named:
                     raise errors.NoPulseLabels(f"none of {name}'s {len(seg_labels)} pulses has a label")
@@ -241,7 +247,10 @@ def describe(report: dict) -> str:
     if report["profile"]:
         lines.append(f"  profile: {report['profile']}")
     if block.get("depth"):
-        lines.append(f"  {block['depth']}, increment {block['increment']}, stimulated {block.get('stim_lead', '?')}")
+        lines.append(f"  {block['depth']}, increment {block['increment']}, stimulated {block.get('stim_lead', '?')}, "
+                     f"lead model {block.get('lead_model') or '?'}")
+    if report["dropped_streams"]:
+        lines.append(f"  not read: {', '.join(f'{n} ({k})' for n, k in report['dropped_streams'].items())}")
     for name, s in report["segments"].items():
         #one entry per family (single, paired, burst, burstprobes): how many conditions, and the pulses per condition
         families = Counter(k.split("_")[0] for k in s["conditions"])
@@ -249,7 +258,12 @@ def describe(report: dict) -> str:
         each = f"{per[0]}" if len(per) == 1 else f"{per[0]} to {per[-1]}"
         lines.append(f"  {name}: {s['t1']:.2f}-{s['t2']:.2f} s, {s['pulses']} pulses in {len(s['conditions'])} "
                      f"conditions ({', '.join(f'{k} {v}' for k, v in families.items())}), {each} pulses each"
-                     + (f"; {s['unlabelled']} unlabelled" if s["unlabelled"] else ""))
+                     + (f"; {s['unlabelled']} unlabelled" if s["unlabelled"] else "")
+                     + (f"; {len(s['saturated'])} saturated stretch(es)" if s["saturated"] else "")
+                     + (f"; {len(s['gaps'])} recording gap(s)" if s["gaps"] else ""))
+    if report["segments"]:
+        rest = report["rest"]
+        lines.append(f"  rest: {rest[0]:.2f}-{rest[1]:.2f} s" if rest else "  rest: none")
     if report["status"] == "ready":
         lines.append("  READY: run_block can run it")
     else:
