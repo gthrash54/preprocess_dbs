@@ -247,6 +247,19 @@ def test_deartifact_segment_needs_exactly_one_refractory_pair():
         deartifact_segment(_fake_averages(("single", "paired_0.25_1", "paired_0.45_1")), FS)
 
 
+def test_deartifact_segment_takes_measured_gaps():
+    #the names say 0.45 and 0.96 ms; the measured gaps decide which pair is refractory (gap - 0.1 ms under 0.4 ms)
+    averages = _fake_averages(("single", "paired_0.45_1", "paired_0.96_1"))
+    #both measured at 0.45 ms: two refractory pairs
+    with pytest.raises(errors.RefractoryPairCount, match="paired_0.96_1"):
+        deartifact_segment(averages, FS, gaps={"paired_0.45_1": 0.00045, "paired_0.96_1": 0.00045})
+    #0.45 measured at 0.52 ms (isi 0.42, not refractory) and 0.96 at 0.45 ms: one, so it runs
+    cleaned, _ = deartifact_segment(averages, FS, gaps={"paired_0.45_1": 0.00052, "paired_0.96_1": 0.00045})
+    assert set(cleaned) == set(averages)
+    with pytest.raises(KeyError, match="paired_0.96_1"):
+        deartifact_segment(averages, FS, gaps={"paired_0.45_1": 0.00045})
+
+
 def test_deartifact_segment_keeps_emg_out_and_inputs_alone():
     #only DBS and ECoG come back (EMG stays in the input, unchanged), the Evoked labels carry over, and the input
     #averages aren't modified
