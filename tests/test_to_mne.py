@@ -1,5 +1,4 @@
 import h5py
-from pathlib import Path
 import numpy as np
 import pytest
 from preprocess_dbs.to_mne import to_mne
@@ -108,14 +107,10 @@ def test_old_file_without_flags_says_so(tmp_path):
         assert to_mne(path, "ecos", 0, 1).info["bads"] == []
 
 
-PRACTICE_V7 = Path.home() / "Code/clean_dbs/clean_dbs_final/out_v7/uh3021/stage1/increment1_depth1.h5"
-
-
-@pytest.mark.skipif(not PRACTICE_V7.is_file(), reason="version 7 practice file not on this machine")
-def test_uh3021_bads_from_the_lab_sheet():
+def test_uh3021_bads_from_the_lab_sheet(p1_h5):
     #the lab's sheet marks ECoG a4 and EMG input 3 do not use in this recording
-    assert to_mne(PRACTICE_V7, "ecos", 10, 11).info["bads"] == ["ecog_a4"]
-    assert to_mne(PRACTICE_V7, "emgg", 10, 11).info["bads"] == ["emgg_3"]
+    assert to_mne(p1_h5, "ecos", 10, 11).info["bads"] == ["ecog_a4"]
+    assert to_mne(p1_h5, "emgg", 10, 11).info["bads"] == ["emgg_3"]
 
 
 def test_unplaced_ecog_strip_becomes_bad(tmp_path):

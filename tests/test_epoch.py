@@ -3,7 +3,6 @@ import warnings
 import numpy as np
 import pytest
 import mne
-from pathlib import Path
 
 
 def _raw_with_events(onsets, desc="stim", seconds=1.0):
@@ -93,17 +92,11 @@ def test_condition_windows_warns_instead_of_going_quiet():
         assert condition_windows([0.0, 0.1, 0.10005], ["single"] * 3) == {}
 
 
-UH3021 = Path.home() / "Code/clean_dbs/clean_dbs_final/out_v7/uh3021/stage1/increment1_depth1.h5"
-
-
-@pytest.mark.skipif(not UH3021.is_file(), reason="uh3021 increment1_depth1 cleaned file not on this machine")
-
-
-def test_uh3021_matches_the_lab():
+def test_uh3021_matches_the_lab(p1_h5):
     import mne
     from preprocess_dbs.pulses import classify_pulses
     from preprocess_dbs.epoch import condition_windows
-    with h5py.File(UH3021, "r") as f:
+    with h5py.File(p1_h5, "r") as f:
         s = f["stim"]
         times, counts, periods, voices = s["time"][:], s["count"][:], s["period_ms"][:], s["voice"][:]
     labels = classify_pulses(counts, periods, times, voices=voices)
