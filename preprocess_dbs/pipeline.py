@@ -9,6 +9,8 @@ from preprocess_dbs.pulses import stim_times
 from preprocess_dbs.pulses import classify_pulses
 from preprocess_dbs.pulses import _pair_position
 from preprocess_dbs.epoch import average_segment
+from preprocess_dbs.deartifact import raw_template
+from preprocess_dbs.deartifact import _measure_shift
 from preprocess_dbs import conditions
 from preprocess_dbs.segment import split_by_stim_contact
 from preprocess_dbs.segment import rest_window
@@ -710,4 +712,111 @@ def average_conditions(outputs: dict, segment: dict, times, labels, study_id: st
     if short:
         errors.warn(errors.EpochsDropped, f"averaged fewer pulses than labelled: {'; '.join(short)}")
     return {"averages": averages, "counts": counts}
+
+
+def pair_gaps(segment: dict, times, labels) -> dict:
+    """
+    Each pair condition's gap, measured from the pulse times, not read from its name
+    Input:
+    segment: segment_block's dict for one segment (its "pulses" rows are used)
+    times, labels: block_labels' result for the whole block
+    Returns: {pair condition: gap in s}, e.g. {"paired_0.45_1": 0.00045056, ...}: the median, over the segment's pairs
+        of that condition, of second pulse - first pulse. The name holds the logged period rounded to 0.01 ms, which
+        at 50 kHz can be a sample off (a 0.36 ms pair named paired_0.4 is 20 samples, not 18)
+    Raises ValueError if a pair's first pulse isn't followed by its second in the table (label_pulses and
+        condition_windows refuse that too), or if the second pulse isn't in this segment
+    Sarah's code uses the parsed isi (gap - 0.1 ms) of the condition's first pair (parse.m:251), rounded to a sample on
+    her rounded sample rate (postprocess.m:316-317). The median counts every labelled pair, including one whose epoch
+    was dropped at the segment's edge
+    """
+    times = np.asarray(times, dtype=float)
+    found = {}
+    in_segment = set(np.asarray(segment["pulses"]).tolist())
+    for i in np.asarray(segment["pulses"]):
+        label = labels[i]
+        if label and _pair_position(label) == 1:
+            if i + 1 >= len(labels) or labels[i + 1] != label[:-1] + "2":
+                raise ValueError(f"row {i} ({label}) isn't followed by its second pulse in the stim table")
+            if i + 1 not in in_segment:
+                raise ValueError(f"row {i} ({label}) has its second pulse in another segment")
+            found.setdefault(label, []).append(times[i + 1] - times[i])
+    return {label: float(np.median(gaps)) for label, gaps in found.items()}
+
+
+def prepare_raw_pair(pair, single, gap_s: float, fs: float):
+    """
+    The not-de-artifacted version of one pair condition: the single-pulse average subtracted, then shifted back by the
+    pair's gap, so what's left is the second pulse's artifact and response, starting at its stim like every other
+    condition. Sarah's postprocess.m:316-358 (current copy), which feeds her not-de-artifacted branch. The same
+    arithmetic as deartifact.raw_template, which builds the template from the refractory pair this way
+    Input:
+    pair: the pair's average, channels x time (e.g. average_conditions' ["paired_2.89_1"].data)
+    single: the single-pulse average, same channels in the same order
+    gap_s: the pair's gap, onset to onset, in s (pair_gaps)
+    fs: sampling rate in Hz
+    Returns: channels x (the shorter input's length - round(gap_s * fs)) samples
+    Raises ValueError if gap_s isn't a positive number or leaves no samples
+    Differences from Sarah's code:
+        - the shift is round(gap * fs) samples. With r = round(isi * fs) and isi = gap - 0.1 ms (about 4.9 samples),
+          she starts at MATLAB sample r + 6 when r >= 10 and r - 6 below that (postprocess.m:349-353), so she drops
+          r + 5 or r - 7 samples. r + 5 is the gap on uh3021's pairs (22, 47, 94 and 751 samples). For the patients
+          before uh3005, whose shortest pair has isi 0.146 ms (r = 7), she drops 0 samples where the gap is 12 (her
+          bug), and r <= 6 would be an invalid index in hers
+        - her crosstalk lines (postprocess.m:354-355) can't run (they sit under the increment test), and ordinary
+          crosstalk blocks skip her pair subtraction. Crosstalk blocks are refused before this here
+    """
+    #fails loudly: a NaN or zero gap would round to nonsense, and a gap as long as the epoch leaves nothing to keep
+    if not (np.isfinite(gap_s) and gap_s > 0):
+        raise ValueError(f"the pair's gap must be a positive number of seconds, not {gap_s}")
+    if round(gap_s * fs) >= min(pair.shape[1], single.shape[1]):
+        raise ValueError(f"a {gap_s * 1000:.2f} ms gap is as long as the averages ({min(pair.shape[1], single.shape[1])} "
+                         "samples): nothing is left after the shift")
+    return raw_template(single, pair, gap_s, fs)
+
+
+def raw_conditions(averages: dict, gaps: dict, fs: float):
+    """
+    One output's conditions as Sarah's not-de-artifacted branch takes them, with each condition's own artifact peaks
+    for trimming. Singles, bursts and probes are used as they are; pairs go through prepare_raw_pair. Only DBS and ECoG
+    rows, as in deartifact_segment: a shifted pair's time axis can't hold an unshifted EMG row (her code skips EMG pairs
+    here too, postprocess.m:318)
+    Input:
+    averages: one output's {condition: MNE Evoked} from average_conditions (it needs "single" if it holds any pair)
+    gaps: pair_gaps' result for the segment
+    fs: sampling rate in Hz
+    Returns: (conditions, peaks)
+        conditions: {condition: MNE Evoked}, DBS and ECoG rows, starting 2 ms before the stim (pairs: the second
+            pulse's stim)
+        peaks: {condition: one peak per channel}, where each channel's artifact peak sits in Sarah's alignment window,
+            measured the way deartifact_segment measures the data's peak before it moves it (samples from the window
+            start, counted from 0). Give these to postprocess.trim_to_artifact: nothing in this branch is moved, so
+            each condition is trimmed on its own peak, as Sarah does
+    Raises KeyError naming a pair with no gap in gaps, ValueError if averages is empty, if a pair is present but
+        "single" isn't, or if the conditions don't share one channel list (rows are matched by position)
+    Differences from Sarah's code: her not-de-artifacted branch also carries EMG singles and bursts through, trimmed at
+    the stim (postprocess.m:443-444). EMG isn't measured, so here it stays in average_conditions' output unchanged
+    """
+    if not averages:
+        raise ValueError("no conditions to prepare")
+    channel_list = next(iter(averages.values())).ch_names
+    for name, evoked in averages.items():
+        if evoked.ch_names != channel_list:
+            raise ValueError(f"{name}'s channels differ from the first condition's: the pair and single rows would "
+                             "be subtracted out of step")
+    if any(name.startswith("paired_") for name in averages) and "single" not in averages:
+        raise ValueError("pairs need the single-pulse average to subtract, and this output has no 'single'")
+    picks = mne.pick_types(next(iter(averages.values())).info, dbs=True, ecog=True, exclude=[])
+    info = mne.pick_info(next(iter(averages.values())).info, picks)
+    single = averages["single"].data[picks] if "single" in averages else None
+    conditions, peaks = {}, {}
+    for name, evoked in averages.items():
+        data = evoked.data[picks]
+        if name.startswith("paired_"):
+            if name not in gaps:
+                raise KeyError(f"no measured gap for {name}: pass pair_gaps for this segment")
+            data = prepare_raw_pair(data, single, gaps[name], fs)
+        conditions[name] = mne.EvokedArray(data, info, tmin=evoked.tmin, nave=evoked.nave, comment=name)
+        #_measure_shift(x, x) returns x's own peak with the same smoothing, window and finder deartifact uses
+        peaks[name] = np.array([_measure_shift(row, row, fs)[1] for row in data])
+    return conditions, peaks
 

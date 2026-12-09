@@ -162,11 +162,10 @@ def test_nan_average_is_left_out_with_a_warning(stim2, monkeypatch):
     assert out["counts"]["dbs_bipolar"]["single"] == (10, 0)
 
 
-def test_uh3021_stim2_epoch_lengths(p1_h5):
+def test_uh3021_stim2_epoch_lengths(p1_stim2):
     #the plan's proof on P1: epoch lengths in samples as Sarah's parse.m rule gives them, and her current code's
     #skipped last burst (19 of 20 burst_10). Lengths and counts only, read 2026-12-08
-    segment, outputs = _segment_outputs(p1_h5)
-    times, labels = block_labels(p1_h5)
+    segment, outputs, times, labels = p1_stim2
     with pytest.warns(errors.EpochsDropped, match=r"burst_10 19 of 20"):
         out = average_conditions({"dbs_bipolar": outputs["dbs_bipolar"]}, segment, times, labels, "uh3021")
     averages = out["averages"]["dbs_bipolar"]
