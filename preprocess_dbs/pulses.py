@@ -516,3 +516,98 @@ def stim_audit(h5_path, stream_type="lfp", **settings):
     result["unmarked_s"] = result["unmarked_s"] + start #back on the recording's axis
     result.update(channels=used, fs=fs)
     return result
+
+
+def label_trains(times, clock_times=None, size=3, group_gap_ms=40.0, train_gap_s=0.5, even_tol_ms=0.15, gap_times=(),
+                 near_gap_s=1.0):
+    """
+    Names each pulse by its place in an evenly spaced group of a set size, for stimulation given as repeated groups:
+    theta-burst triplets (MOTIF and DLPFC: three pulses 20 ms apart every 200 ms, in 5 s blocks of 25 triplets or
+    trains of 10 every 10 s). BrainVision markers carry no count, so the groups come from the gaps
+    Input:
+    times: the stim table's "time" column in seconds (the axis epochs are cut on), earliest first
+    clock_times: the stim table's "time_clock" column; groups and trains are found on it, because on "time" a gap
+        across a recording dropout looks too short (see group_by_gaps). None (default): use times
+    size: pulses in a whole group (3 for triplets)
+    group_gap_ms: a longer gap starts a new group (40 ms: triplets are 20 ms inside, 160 ms between)
+    train_gap_s: a longer gap starts a new train (0.5 s: inside a train the triplets leave 160 ms gaps, and the
+        pauses between blocks in the MOTIF and DLPFC files are 0.6 s or more. Garrett's search rule used 1 s, which
+        joins blocks 0.6 to 0.99 s apart). Must be longer than group_gap_ms, so a group never spans two trains
+    even_tol_ms: how far a group's gaps may stray from their middle value and still count as even (0.15 ms, about a
+        sample at 10 kHz)
+    gap_times: recording dropouts on the "time" axis (flags/new_segments/time where is_gap is 1)
+    near_gap_s: a group with a pulse this close to a dropout is left out (markers come out garbled there)
+    Returns: a dict of arrays, one value per pulse in table order:
+        label: "group<size>_<place>" (e.g. "group3_3", the third pulse of a triplet, the probe), or "" when left out
+        reason: why a pulse is left out ("" when labelled): "not <size> pulses", "uneven gaps", "two pulses at once",
+            "near a dropout"
+        group: the pulse's group, counting from 0 over every group in the table
+        train: its train (groups between gaps over train_gap_s), counting from 0
+        place_in_train: its group's place among the whole groups of its train, from 1 (0 when left out)
+    A group that is not a whole group of size (a block cut short) is counted and left out, never renamed. The rate
+    is not checked, only that the gaps inside a group are even. Warns with how many pulses were left out and why.
+    A whole group at the very end of a recording is labelled; whether its epoch fits is the epoch step's question
+    Run on real data (2026-12-09, the 74 triplet recordings of MOTIF and DLPFC, against the run table): whole
+    triplets equal the table's probes in 72; in the other 2 the last triplet ends within 30 ms of the recording's
+    end, which the table doesn't count. 438 of the 453 trains hold exactly 25 triplets (a block) or 10 (a DLPFC
+    train); 14 hold fewer and one holds 50 with no pause over 0.5 s inside it. The table's train count differs in 4
+    recordings, where it joins trains 0.6 to 0.95 s apart that each hold 25 triplets
+    Raises ValueError for times and clock_times of different lengths, missing values, times out of order, size under
+    1, a train gap not longer than the group gap, or a group_gap_ms, train_gap_s, even_tol_ms or near_gap_s that isn't a number >= 0 (gaps > 0)
+    """
+    times = np.asarray(times, dtype=float)
+    clock = times if clock_times is None else np.asarray(clock_times, dtype=float)
+    if len(clock) != len(times):
+        raise ValueError("times and clock_times have to be columns of the same stim table (same length)")
+    if not (np.isfinite(times).all() and np.isfinite(clock).all()):
+        raise ValueError("times or clock_times has missing or infinite values, so the gaps can't be measured")
+    if np.any(np.diff(times) < 0) or np.any(np.diff(clock) < 0):
+        raise ValueError("times are out of order: use the stim table's own order, earliest pulse first")
+    if not (isinstance(size, (int, np.integer)) and size >= 1):
+        raise ValueError(f"size has to be a whole number of 1 or more, not {size}")
+    if np.isfinite(train_gap_s) and np.isfinite(group_gap_ms) and train_gap_s * 1000 <= group_gap_ms:
+        raise ValueError(f"train_gap_s ({train_gap_s} s) has to be longer than group_gap_ms ({group_gap_ms} ms), or a "
+                         "group could span two trains")
+    for name, value, low in (("group_gap_ms", group_gap_ms, 0), ("train_gap_s", train_gap_s, 0),
+                             ("even_tol_ms", even_tol_ms, None), ("near_gap_s", near_gap_s, None)):
+        if not np.isfinite(value) or (value <= 0 if low == 0 else value < 0):
+            raise ValueError(f"{name} has to be a number {'over' if low == 0 else 'of'} 0{'' if low == 0 else ' or more'}, "
+                             f"not {value}")
+    gap_times = np.asarray(gap_times, dtype=float)
+    if not np.isfinite(gap_times).all():
+        raise ValueError("gap_times has missing or infinite values")
+    n = len(times)
+    group = np.asarray(group_by_gaps(clock, max_gap_ms=group_gap_ms), dtype=np.int64) if n else np.zeros(0, np.int64)
+    train = np.zeros(n, dtype=np.int64)
+    if n:
+        train[1:] = np.cumsum(np.diff(clock) > train_gap_s)
+    label = np.full(n, "", dtype=object)
+    reason = np.full(n, "", dtype=object)
+    place = np.zeros(n, dtype=np.int64)
+    for g in np.unique(group):
+        rows = np.flatnonzero(group == g)
+        steps_ms = np.diff(clock[rows]) * 1000
+        if len(rows) != size:
+            why = f"not {size} pulses"
+        elif np.any(steps_ms <= 0):
+            why = "two pulses at once"
+        elif len(steps_ms) and np.max(np.abs(steps_ms - np.median(steps_ms))) > even_tol_ms:
+            why = "uneven gaps"
+        elif len(gap_times) and np.min(np.abs(times[rows][:, None] - gap_times[None, :])) <= near_gap_s:
+            why = "near a dropout"
+        else:
+            why = ""
+        if why:
+            reason[rows] = why
+        else:
+            label[rows] = [f"group{size}_{k}" for k in range(1, size + 1)]
+    #each whole group's place among the whole groups of its train
+    for t in np.unique(train):
+        whole = [g for g in np.unique(group[train == t]) if label[np.flatnonzero(group == g)[0]] != ""]
+        for k, g in enumerate(whole, start=1):
+            place[group == g] = k
+    if (reason != "").any():
+        counts = collections.Counter(reason[reason != ""])
+        warnings.warn(f"{(reason != '').sum()} of {n} pulses left out: "
+                      + ", ".join(f"{c} {why}" for why, c in sorted(counts.items())))
+    return {"label": label, "reason": reason, "group": group, "train": train, "place_in_train": place}
