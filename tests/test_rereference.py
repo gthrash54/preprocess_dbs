@@ -207,3 +207,17 @@ def test_ecog_common_average_skips_a_dead_strip():
     with pytest.warns(UserWarning, match="ecog_p strip"):
         averaged = ecog_common_average(raw)
     assert averaged.ch_names == [f"ecog_a{k}-avg" for k in range(1, 7)]
+
+
+def test_nan_in_a_bad_contact_stays_out_of_every_pair():
+    #MNE builds the pairs as a matrix times every input row, so a NaN in a row no pair uses still spread: 0 * NaN is NaN.
+    #A bad contact is dropped before the pairs are made, so its samples can't reach any pair
+    names = [f"lead1_c{k}" for k in range(1, 9)]
+    data = np.random.default_rng(0).standard_normal((8, 100))
+    data[1, 5] = np.nan #lead1_c2, the bad one
+    raw = mne.io.RawArray(data, mne.create_info(names, 1000.0, "dbs"), verbose=False)
+    raw.info["bads"] = ["lead1_c2"]
+    with pytest.warns(UserWarning, match="lead1_c2 marked bad"):
+        out = dbs_rereference(raw, ["lead1"])
+    assert not np.isnan(out.get_data()).any()
+    assert len(out.ch_names) == 12 #the 21 less the 4 that use c2 and the 5 ring pairs (no ring was made here)

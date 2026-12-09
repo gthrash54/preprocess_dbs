@@ -134,7 +134,7 @@ def detrend_segment(raw):
     Fits and removes a straight line from each channel over one whole segment, to remove electrode drift (voltage creep
     from electrode polarization and amplifier offset). The lab's detrend(x, 1), preprocess.m:828-846
     Input:
-    raw: one segment's MNE Raw (e.g. stim2), after rereferencing
+    raw: one segment's MNE Raw (e.g. stim2), after rereferencing, or its EMG Raw after resampling
     Returns:
     a copy of raw with each channel's best-fit straight line removed
     """
@@ -142,6 +142,7 @@ def detrend_segment(raw):
     #lambda x: ... is a tiny unnamed function: takes x, returns the detrended x
     #raw.apply_function runs that function on the data and stores the result back into raw (in place, which is why we copied
     #first). By default it's channel_wise=True: called once per channel, x = one channel's samples, so each channel gets its
-    #own line
-    raw.apply_function(lambda x: scipy.signal.detrend(x, type="linear"))
+    #own line. picks="all" detrends every channel, as she does for every stream (preprocess.m:828-846). Without it MNE
+    #takes only its "data" channel types, which leave out EMG, so an EMG Raw stopped with "yielded no channels"
+    raw.apply_function(lambda x: scipy.signal.detrend(x, type="linear"), picks="all")
     return raw
