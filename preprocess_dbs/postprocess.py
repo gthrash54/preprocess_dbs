@@ -592,3 +592,46 @@ def postprocess_condition(data, peaks, fs, condition, channel_types, deartifacte
         finished[ch], choice = postprocess_channel(cropped[ch], fs, condition, channel_types[ch], deartifacted)
         choices.append(choice)
     return finished, choices
+
+
+#her rest filters (postprocess.m:482-491, current Box copy): 2nd-order Butterworth low-pass then high-pass, in Hz
+REST_FILTERS = {"dbs": (1250.0, 0.5), "ecog": (1250.0, 0.1), "emg": (100.0, 0.5)}
+
+
+def filter_rest(data, fs, channel_type):
+    """
+    Filters the rest window the way Sarah's postprocess.m does (current Box copy, lines 478-524; she filters rest only
+    in the not-de-artifacted branch, since rest has no stim to de-artifact).
+    Per channel: mirror-pad by the whole signal on both sides (the signal reversed, before and after), then a
+    2nd-order Butterworth low-pass and then high-pass (REST_FILTERS), each applied forward and back, then the padding
+    taken off.
+    Her filters come from designfilt, which keeps them as second-order sections, and filtfilt pads a one-section
+    filter with 6 reflected samples (3 x the order, odd extension); sosfiltfilt with padlen=6 copies both (scipy's
+    default, 9 here, differs from hers by up to 2% of the largest value). Her calls were run in MATLAB R2026a on the
+    made-up signal of the tests: at the sampled indices this matches within 1e-8 of the largest value (1e-7 for the
+    0.1 Hz ECoG high-pass, whose pole sits 1e-5 from DC); the tests hold it to 1e-6.
+    Input:
+    data: rest samples, one channel (1-D) or channels x samples, in V
+    fs: sampling freq in Hz (EMG has its own)
+    channel_type: "dbs", "ecog" or "emg"
+    Returns: the filtered rest, same shape, a new array
+    Raises: ValueError for another channel type, a NaN or infinite sample (her filtfilt refuses them too, rather than
+        filling the channel with NaN), or fewer than 3 samples (sosfiltfilt can't pad them; MATLAB's filtfilt
+        extends windows that short, but a rest window is seconds long)
+    """
+    from scipy.signal import butter, sosfiltfilt
+    if channel_type not in REST_FILTERS:
+        raise ValueError(f"no rest filter for channel type {channel_type!r} (dbs, ecog or emg)")
+    data = np.asarray(data, dtype=float)
+    n = data.shape[-1]
+    if n < 3:
+        raise ValueError(f"rest has {n} sample(s): too short to filter")
+    if not np.isfinite(data).all():
+        raise ValueError("rest has NaN or infinite samples: filtering would spread them over the whole channel")
+    low_hz, high_hz = REST_FILTERS[channel_type]
+    low = butter(2, low_hz, "low", fs=fs, output="sos")
+    high = butter(2, high_hz, "high", fs=fs, output="sos")
+    reversed_data = data[..., ::-1]
+    padded = np.concatenate([reversed_data, data, reversed_data], axis=-1) #her prepad and postpad are both the whole signal reversed
+    filtered = sosfiltfilt(high, sosfiltfilt(low, padded, axis=-1, padlen=6), axis=-1, padlen=6)
+    return filtered[..., n:2 * n] #take the padding off
