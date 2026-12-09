@@ -179,3 +179,39 @@ def test_analyze_dbs_reads_it_the_same_way(written):
             return type(a) is type(b) and len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
         return a == b
     assert same(blocks.read_block(out), back)
+
+
+def test_pipeline_version_falls_back_to_the_checkout(monkeypatch):
+    #not installed (the lab machines run the checkout): the version comes from pyproject.toml, never "unknown"
+    import re
+    from pathlib import Path
+    from importlib import metadata
+    from preprocess_dbs import block_file
+
+    def missing(name):
+        raise metadata.PackageNotFoundError(name)
+    monkeypatch.setattr(block_file.metadata, "version", missing)
+    text = (Path(block_file.__file__).resolve().parents[1] / "pyproject.toml").read_text()
+    assert block_file._pipeline_version() == re.search(r'^version = "([^"]+)"', text, re.M).group(1)
+
+
+@pytest.mark.parametrize("no_tomllib", [False, True])
+def test_checkout_version_reads_only_its_own_project(tmp_path, monkeypatch, no_tomllib):
+    #the checkout wins over installed metadata (an old install must not mask a bump); another project's file, a
+    #missing file or unreadable bytes give None; the Python 3.10 regex path reads the same answers
+    import sys
+    from importlib import metadata
+    from preprocess_dbs import block_file as module
+    if no_tomllib:
+        monkeypatch.setitem(sys.modules, "tomllib", None)
+    toml = tmp_path / "pyproject.toml"
+    toml.write_text("[build-system]\nrequires = ['x']\n\n[project]  # here\nname = 'preprocess_dbs'\nversion = '3.4.5'\n"
+                    "\n  [tool.other]\nversion = \"9.9.9\"\n")
+    assert module._checkout_version(toml) == "3.4.5"
+    toml.write_text("[project]\nname = \"other\"\nversion = \"1.0\"\n")
+    assert module._checkout_version(toml) is None
+    assert module._checkout_version(tmp_path / "missing.toml") is None
+    toml.write_bytes(b"\xff\xfe[project]")
+    assert module._checkout_version(toml) is None
+    monkeypatch.setattr(metadata, "version", lambda name: "0.0.1") #a stale install
+    assert module._pipeline_version() != "0.0.1"

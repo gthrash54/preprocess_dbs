@@ -132,20 +132,25 @@ The labeling and window functions warn or stop with a clear message when they ca
 
 ## Where it stands
 
-Done:
-- loading cleaned files into MNE, with do-not-use channels and unplaced ECoG strips as bads
-- splitting increment blocks by stim contact, the rest window, and marking the stim contact bad
-- re-referencing: the lab's 21 DBS bipolar pairs with virtual rings, the DBS common average per lead, ECoG bipolar pairs and the ECoG common average per strip
-- pulse labels for uh's TDT recordings and UG's BrainVision recordings
-- the lab's epoch lengths for each condition (equal to the lab's parse.m rule recomputed for all 41 conditions in uh3021; not yet compared with the lab's saved outputs)
+Stage 1 (TDT increment blocks, uh) runs end to end, version 0.2.0 (see `CHANGELOG.md`):
+- `erna check` prints what a cleaned file is and whether it can run. `erna run` turns a cleaned block into one block
+  file (or a coded reason), resumable over a manifest, and as a SLURM array (`scripts/erna_slurm.sh`, one block per
+  task by default)
+- split by stim contact, rest window, re-referencing (21 DBS bipolar pairs with virtual rings, DBS and ECoG common
+  averages, ECoG bipolar), EMG resampling, segment detrend
+- each condition's epochs averaged the lab's way, the refractory-template artifact removal, and post-processing
+  (trim, crop, demean, detrend choice, adaptive Savitzky-Golay, median baseline) for both artifact branches. Block
+  files hold the DBS bipolar waveforms by default
+- `postprocess.filter_rest`, the lab's rest-window filters, as a function. Filtered rest isn't written to block files
+  yet
+- compared with the lab's saved uh3021 outputs, outside this repo: given the lab's epoch arithmetic and start sample,
+  each step reproduced hers on that block. The remaining differences come from deliberate fixes (true sample rate,
+  artifact peak at time 0)
 
-Not built yet, roughly in the lab's order:
-- resampling EMG to 12.5 kHz
-- linear detrending
-- cutting each condition's epochs with its own window (`make_epochs` cuts one window around one event name)
-- removing the stim artifact
-- post-processing and the ERNA measures
-- checking each stage against the lab's saved outputs
+The ERNA measures, z-scores, coastline and the cohort tables live in analyze_dbs.
+
+Not built yet: stage 2 (BrainVision, externalized leads), MOTIF and the other BrainVision cohorts (refused with a
+code), and crosstalk blocks (not supported; their names are refused today, with no other guard).
 
 ## Which recordings it works on
 
