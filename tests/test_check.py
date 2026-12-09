@@ -100,7 +100,8 @@ def test_made_up_block_is_ready_with_its_segments(made_up, tmp_path):
     report = check_block(path, _cases(tmp_path / "cases"))
     assert (report["status"], report["code"], report["profile"], report["kind"]) == ("ready", None, "stage1", "cleaned")
     assert report["block"] == {"study_id": "synthetic", "block": "increment1_depth1", "stage": "stage1",
-                               "depth": "depth1", "increment": 1, "stim_lead": "lead1"}
+                               "depth": "depth1", "increment": 1, "stim_lead": "lead1",
+                               "lead_model": "medtronic_directional_8"}
     assert report["facts"]["pulses"] == len(truth["times"]) == report["facts"]["confirmed"]
     assert set(report["segments"]) == set(truth["segments"]) == {"stim2", "stim3", "stim4"}
     for name, segment in report["segments"].items():
@@ -310,6 +311,121 @@ def test_erna_check_prints_and_sets_exit_status(made_up, tmp_path, capsys):
     assert "READY" in out and "[E112]" in out
 
 
+#--- G3a guards: lead model, cable moves, impedance times, flags ---
+
+@pytest.mark.parametrize("model, code", [("", "E115"), ("abbott_infinity_8", "E115"), ("boston_cartesia_8", None)])
+def test_lead_model_must_have_the_profiles_layout(made_up, tmp_path, model, code):
+    cases = _cases(tmp_path / "cases", lead_model=model)
+    report = check_block(made_up[0], cases)
+    assert report["code"] == code
+    if code:
+        assert (model or "blank") in report["reason"] and run_block(made_up[0], cases)["code"] == code
+
+
+def _third_pause(f):
+    #the first half of stim2 moved 4 s earlier: a pause inside stim2's run, so 3 pauses over 3 s
+    times = f["stim"]["time"][:]
+    times[:40] -= 4.0
+    f["stim"]["time"][...] = times
+
+
+def test_three_cable_moves_are_refused_by_both(made_up, tmp_path):
+    path = _copy(made_up, tmp_path, _third_pause)
+    cases = _cases(tmp_path / "cases")
+    report = check_block(path, cases)
+    assert (report["code"], report["reason"].split(" (")[0]) == ("E110", "found 3 cable moves")
+    assert run_block(path, cases)["code"] == "E110"
+
+
+def test_impedance_check_outside_the_recording_gives_no_rest(made_up, tmp_path):
+    def late_checks(f):
+        del f["flags"]["impedance_ecos"]["time"]
+        f["flags"]["impedance_ecos"]["time"] = np.array([500.0]) #the recording is about 18 s long
+    report = check_block(_copy(made_up, tmp_path, late_checks), _cases(tmp_path / "cases"))
+    assert (report["status"], report["rest"]) == ("ready", None) #rest isn't needed for the ERNA, so still ready
+    assert any(w.startswith("[W101]") for w in report["warnings"])
+    assert "rest: none" in describe(report)
+
+
+def test_saturation_inside_a_segment_is_reported_except_on_the_absent_lead(made_up, tmp_path):
+    t1 = check_block(made_up[0], _cases(tmp_path / "cases"))["segments"]["stim3"]["t1"]
+    def rail(f):
+        sat = f["flags"]["saturation_ecos"]
+        rows = {"channel": [15, 21, 15], "start": [t1 + 0.01, t1 + 0.01, 0.0], "end": [t1 + 0.02, t1 + 0.02, 0.5]}
+        for key, values in rows.items(): #lead1_c3 in stim3; lead2_c1 (not in place) in stim3; lead1_c3 before any pulse
+            del sat[key]
+            sat[key] = np.asarray(values)
+    report = check_block(_copy(made_up, tmp_path, rail), _cases(tmp_path / "cases"))
+    assert report["status"] == "ready"
+    assert report["segments"]["stim3"]["saturated"] == [{"stream": "ecos", "channel": "lead1_c3",
+                                                        "start": pytest.approx(t1 + 0.01), "end": pytest.approx(t1 + 0.02)}]
+    assert report["segments"]["stim2"]["saturated"] == report["segments"]["stim4"]["saturated"] == []
+    assert [w for w in report["warnings"] if w.startswith("[W102]")] and "1 saturated stretch" in describe(report)
+
+
+def test_block_flags_reads_brainvision_recording_gaps(tmp_path):
+    from preprocess_dbs.pipeline import block_flags
+    path = tmp_path / "bv.h5"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        make_block(path, kind="brainvision")
+    with h5py.File(path, "r+") as f:
+        ns = f["flags"]["new_segments"]
+        for key, values in (("time", [2.0, 7.5]), ("missing", [0.0, 0.4]), ("is_gap", [0, 1])):
+            del ns[key]
+            ns[key] = np.asarray(values)
+    #only the real gap; no rail in the made-up file
+    assert block_flags(path, ["lead", "ecog"]) == {"saturation": [], "gaps": [7.5]}
+
+
+def test_a_recording_gap_inside_a_segment_is_reported(made_up, tmp_path):
+    t1 = check_block(made_up[0], _cases(tmp_path / "cases"))["segments"]["stim3"]["t1"]
+    def restart(f):
+        ns = f["flags"].create_group("new_segments")
+        ns["time"], ns["missing"], ns["is_gap"] = np.array([t1 + 0.5, t1 + 0.6]), np.array([0.2, 0.0]), np.array([1, 0])
+    report = check_block(_copy(made_up, tmp_path, restart), _cases(tmp_path / "cases"))
+    assert report["segments"]["stim3"]["gaps"] == [pytest.approx(t1 + 0.5)] #the jitter row (is_gap 0) isn't a gap
+    assert report["segments"]["stim2"]["gaps"] == []
+    assert any(w.startswith("[W103]") for w in report["warnings"]) and "1 recording gap" in describe(report)
+
+
+def test_block_flags_maps_channel_numbers_not_positions(tmp_path):
+    #BrainVision channel numbers needn't run 1, 2, 3: the number is looked up in the stream's channels list
+    from preprocess_dbs.pipeline import block_flags
+    path = tmp_path / "f.h5"
+    with h5py.File(path, "w") as f:
+        g = f.create_group("streams/lead")
+        g["data"] = np.zeros((3, 10))
+        g["channels"] = np.array([4, 7, 9])
+        g["channel_names"] = np.array([b"DBS1", b"DBS2", b"DBS3"])
+        g["channel_group"] = np.array([b"lead1"] * 3)
+        g["channel_contact"] = np.array([b"1", b"2", b"3"])
+        sat = f.create_group("flags/saturation_lead")
+        sat["channel"], sat["start"], sat["end"] = np.array([7, 5]), np.array([12.0, 13.0]), np.array([12.5, 13.5])
+    hits = block_flags(path, ["lead"])["saturation"]
+    assert [h["channel"] for h in hits] == ["lead1_c2", "5"] #5 isn't in the stream: kept as its number
+
+
+def _drop_column(f):
+    del f["flags"]["saturation_ecos"]["end"]
+
+
+def _uneven(f):
+    sat = f["flags"]["saturation_ecos"]
+    del sat["start"]
+    sat["start"] = np.array([1.0])
+
+
+@pytest.mark.parametrize("change, words", [(_drop_column, "no ['end'] column"), (_uneven, "different lengths"),
+                                           (lambda f: f.__delitem__("flags"), "no /flags group")])
+def test_unreadable_flag_tables_are_e116_from_both(made_up, tmp_path, change, words):
+    path = _copy(made_up, tmp_path, change)
+    cases = _cases(tmp_path / "cases")
+    report = check_block(path, cases)
+    assert report["code"] == "E116" and words in report["reason"]
+    assert run_block(path, cases)["code"] == "E116"
+
+
 #--- the real block ---
 
 def test_uh3021_increment1_depth1_is_ready(p1_h5, cases_dir):
@@ -318,3 +434,7 @@ def test_uh3021_increment1_depth1_is_ready(p1_h5, cases_dir):
     assert set(report["segments"]) == {"stim2", "stim3", "stim4"}
     for segment in report["segments"].values():
         assert segment["conditions"]["single"] > 0 and segment["unlabelled"] == 0
+        #its rail stretches are all on lead 2, which isn't in place for a first-lead block
+        assert segment["saturated"] == [] and segment["gaps"] == []
+    assert report["block"]["lead_model"] == "medtronic_directional_8" and report["dropped_streams"] == {}
+    assert report["rest"] is not None

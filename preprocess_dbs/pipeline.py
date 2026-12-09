@@ -278,6 +278,96 @@ def impedance_times(h5_path):
     return times[np.isfinite(times)]
 
 
+def stream_types(h5_path) -> dict:
+    """
+    Every stream in a cleaned file, with the type clean_dbs gave it
+    Input:
+    h5_path: a cleaned h5 file from clean_dbs
+    Returns: {stream name: type}, e.g. {"ecos": "lfp", "emgg": "emg", "mic": "audio"}. block_streams keeps the lfp and
+        emg ones; segment_block reports the rest as "dropped_streams", so a block's report names what wasn't read
+    Raises FileNotFoundError if there is no file at h5_path, KeyError if the file has no /streams group
+    """
+    if not Path(h5_path).is_file():
+        raise FileNotFoundError(f"no cleaned file at {h5_path}")
+    kinds = {}
+    with h5py.File(h5_path, "r") as f:
+        if "streams" not in f:
+            raise KeyError(f"{h5_path} has no /streams group (not a cleaned file from clean_dbs?)")
+        for name, g in f["streams"].items():
+            #.attrs holds small labelled values stored with each stream. clean_dbs writes "type" there: lfp, emg, audio, mer ...
+            kind = g.attrs.get("type", "")
+            #h5py can hand text back as bytes (b"lfp"), depending on how it was written. .decode() turns bytes into text
+            kinds[name] = kind.decode() if isinstance(kind, bytes) else str(kind)
+    return kinds
+
+
+def recording_span(h5_path, streams) -> tuple:
+    """
+    Input:
+    h5_path: a cleaned h5 file from clean_dbs
+    streams: the stream names to cover (e.g. the lfp ones)
+    Returns: (start, end) in s on the file's time axis, the stretch every one of those streams covers: the latest
+        start_time and the earliest start_time + samples/fs (end is just past the last sample)
+    """
+    starts, ends = [], []
+    with h5py.File(h5_path, "r") as f:
+        for name in streams:
+            g = f["streams"][name]
+            start = float(g.attrs.get("start_time", 0.0))
+            starts.append(start)
+            ends.append(start + g["data"].shape[1] / float(g.attrs["fs"]))
+    return max(starts), min(ends)
+
+
+def block_flags(h5_path, streams) -> dict:
+    """
+    Reads what clean_dbs flagged in the recording, without changing anything
+    Input:
+    h5_path: a cleaned h5 file from clean_dbs
+    streams: the stream names whose saturation tables to read (block_streams' keys)
+    Returns: {"saturation": a list of {"stream", "channel" (its name as to_mne gives it), "start", "end"} (s), one per
+                 stretch where a channel sat flat at the amplifier's rail (flags/saturation_<stream>),
+              "gaps": the times (s) where a BrainVision recording restarted after missing data (flags/new_segments rows
+                 with is_gap 1; TDT files have none)}
+    A stream without a saturation table gives no entries. A channel number that isn't in the stream keeps its number
+    Raises errors.FlagTableUnreadable (E116) if the file has no /flags group, or a table lacks a column or has columns
+        of different lengths (a broken file would otherwise stop with a bare h5py error, or lose rows quietly)
+    """
+    out = {"saturation": [], "gaps": []}
+
+    def columns(table, key, names):
+        #every column present and the same length, or E116
+        missing = [c for c in names if c not in table]
+        if missing:
+            raise errors.FlagTableUnreadable(f"flags/{key} has no {missing} column(s)")
+        values = [table[c][:] for c in names]
+        if len({len(v) for v in values}) > 1:
+            raise errors.FlagTableUnreadable(f"flags/{key}'s columns {names} have different lengths "
+                                             f"{[len(v) for v in values]}")
+        return values
+
+    with h5py.File(h5_path, "r") as f:
+        if "flags" not in f:
+            raise errors.FlagTableUnreadable(f"{Path(h5_path).name} has no /flags group (cleaned before version 7?)")
+        flags = f["flags"]
+        for name in streams:
+            key = f"saturation_{name}"
+            if key not in flags:
+                continue
+            channel_col, start_col, end_col = columns(flags[key], key, ["channel", "start", "end"])
+            g = f["streams"][name]
+            standard, _ = _stream_names(g, name)
+            #clean_dbs stores the channel's number from the stream's "channels" list (1, 2, ... on TDT)
+            numbers = list(g["channels"][:]) if "channels" in g else list(range(1, len(standard) + 1))
+            for channel, start, end in zip(channel_col, start_col, end_col):
+                label = standard[numbers.index(channel)] if channel in numbers else str(int(channel))
+                out["saturation"].append({"stream": name, "channel": label, "start": float(start), "end": float(end)})
+        if "new_segments" in flags:
+            times, is_gap = columns(flags["new_segments"], "new_segments", ["time", "is_gap"])
+            out["gaps"] = [float(t) for t, gap in zip(times, is_gap) if gap == 1]
+    return out
+
+
 def block_streams(h5_path):
     """
     Picks the streams the ERNA steps read
@@ -293,17 +383,7 @@ def block_streams(h5_path):
     uh3002 and uh3003, preprocess.m:79-103). Here they are found by the type clean_dbs gave each stream, so both rigs
     go through the same line. The type is all that is checked: an lfp stream holding only ECoG would pass
     """
-    if not Path(h5_path).is_file():
-        raise FileNotFoundError(f"no cleaned file at {h5_path}")
-    kinds = {}
-    with h5py.File(h5_path, "r") as f:
-        if "streams" not in f:
-            raise KeyError(f"{h5_path} has no /streams group (not a cleaned file from clean_dbs?)")
-        for name, g in f["streams"].items():
-            #.attrs holds small labelled values stored with each stream. clean_dbs writes "type" there: lfp, emg, audio, mer ...
-            kind = g.attrs.get("type", "")
-            #h5py can hand text back as bytes (b"lfp"), depending on how it was written. .decode() turns bytes into text
-            kinds[name] = kind.decode() if isinstance(kind, bytes) else str(kind)
+    kinds = stream_types(h5_path)
     #a dict comprehension with an if: keeps only the entries whose type is one of the two we use
     streams = {name: kind for name, kind in kinds.items() if kind in ("lfp", "emg")}
     #fails loudly: without an lfp stream there are no lead contacts to measure ERNA on
@@ -373,11 +453,16 @@ def segment_block(h5_path, leads_in_place, profile="stage1"):
             "stim_lead": the same number as above, so one segment carries what mark_bad_stim_contact needs:
                 mark_bad_stim_contact(raw, segment["name"], segment["stim_lead"]), on the lfp Raw of a stim segment
             "stim_contact": the stimulated contact's channel name, e.g. "lead1_c2"
-        "rest": (t1, t2) of the rest window in s, or None if there isn't enough time before the first pulse
+            "saturated": clean_dbs's saturation stretches overlapping the window (block_flags), on channels of the leads in
+                place and the other streams read; each also gives a SaturatedChannels warning (W102)
+            "gaps": recording restarts inside the window (BrainVision only), each also a RecordingGap warning (W103)
+        "dropped_streams": {stream name: type} of the streams block_streams leaves out (audio, microelectrode ...)
+        "rest": (t1, t2) of the rest window in s, or None if there isn't enough time before the first pulse, or an
+            impedance check is logged outside the lead recording (with a RestNotUsable warning, W101)
     Raises errors.WrongProfile (E105) for a profile whose block_split isn't "cable_moves" (stage 2 and cortical
         stimulation have no cable moves to split on) and for a pulse table without a group size on every row (a
         BrainVision file passed as stage 1), errors.UnknownProfile or SettingNotChosen from setting(),
-        ValueError if leads_in_place isn't 1 or 2. The errors of stim_times, split_by_stim_contact, rest_window,
+        errors.FlagTableUnreadable (E116) from block_flags, ValueError if leads_in_place isn't 1 or 2. The errors of stim_times, split_by_stim_contact, rest_window,
         impedance_times and block_streams come through unchanged (no cleaned file, fewer than 2 cable moves, no lfp stream ...)
     Differences from Sarah's code:
         - which leads are kept comes from leads_in_place. She goes by the experiment's name: lead 2 exists only when
@@ -393,7 +478,10 @@ def segment_block(h5_path, leads_in_place, profile="stage1"):
         - every pulse stays in its segment. Her code stops at row 2601 of the pulse table (preprocess.m:395-396), so
           the pulses after it, all in stim4, drop out of hers (459 of uh3021 increment1 depth1's 3060), though her
           data window still runs to the last pulse
-        - more than 2 pauses, or runs of very different size, give a warning (split_by_stim_contact). Hers says nothing
+        - more than 2 pauses is an error here (E110 through run_block); she uses the first 2 and calls the rest
+          stim4 (preprocess.m:361). Runs of very different size give a warning (split_by_stim_contact). Hers says
+          nothing
+        - rest is skipped, with a warning, when an impedance check is logged outside the recording. Hers has no check
     Not done here: her skip of a block with fewer than 4 lead contacts left (preprocess.m:195-201), the switching
     headstage of uh3002 and uh3003 (its contact changes are on the ChnA store, not in pauses), blocks split across
     files, and her hand fixes inside a file (for example the first 47 events of one uh3014 block, the first 25 of one
@@ -449,11 +537,16 @@ def segment_block(h5_path, leads_in_place, profile="stage1"):
     skip = 1 if len(times) > 0 and times[0] == 0 else 0
     runs = split_by_stim_contact(times[skip:])
 
-    #3 rest window: starts 9 s after the last impedance check (or 1 s in), ends 0.5 s before the first pulse
-    rest = rest_window(times, impedance_times(h5_path))
-
-    #4 which streams the next steps load (the lfp one holds the leads and the ECoG strips)
+    #3 which streams the next steps load (the lfp one holds the leads and the ECoG strips), and the ones left out
     streams = block_streams(h5_path)
+    dropped = {name: kind for name, kind in stream_types(h5_path).items() if name not in streams}
+
+    #4 rest window: starts 9 s after the last impedance check (or 1 s in), ends 0.5 s before the first pulse. An
+    #impedance time outside the lead recording gives no rest and a W101 warning (rest_window)
+    #(the flags are read first: a file without /flags stops here with E116, not in impedance_times with a KeyError)
+    flags = block_flags(h5_path, streams)
+    span = recording_span(h5_path, [name for name, kind in streams.items() if kind == "lfp"])
+    rest = rest_window(times, impedance_times(h5_path), recording=span)
 
     #5 one dict per segment, so the next steps read each value by name and not by its position in a tuple
     segments = {}
@@ -462,9 +555,21 @@ def segment_block(h5_path, leads_in_place, profile="stage1"):
         #idx + skip: the split counted its rows without the t = 0 pulse, so add it back to get rows of the stim table
         segments[name] = {"name": name, "t1": t1, "t2": t2, "pulses": idx + skip, "stim_lead": stim_lead,
                           "stim_contact": stim_contact(name, stim_lead)}
+        #clean_dbs's flags inside the window: reported, the signal is kept. A lead that isn't in place is left out
+        saturated = [hit for hit in flags["saturation"]
+                     if hit["start"] < t2 and hit["end"] > t1 and hit["channel"] not in absent_channels]
+        gaps = [t for t in flags["gaps"] if t1 < t < t2]
+        segments[name].update(saturated=saturated, gaps=gaps)
+        if saturated:
+            channels = sorted({hit["channel"] for hit in saturated})
+            errors.warn(errors.SaturatedChannels, f"{name}: {len(saturated)} flat stretch(es) flagged as saturated "
+                        f"on {channels}")
+        if gaps:
+            errors.warn(errors.RecordingGap, f"{name}: the recording restarted after missing data at "
+                        f"{', '.join(f'{t:.3f}' for t in gaps)} s, inside the segment")
 
-    return {"streams": streams, "leads": leads, "stim_lead": stim_lead, "absent_channels": absent_channels,
-            "segments": segments, "rest": rest}
+    return {"streams": streams, "dropped_streams": dropped, "leads": leads, "stim_lead": stim_lead,
+            "absent_channels": absent_channels, "segments": segments, "rest": rest}
 
 
 #the starts of the two "nothing usable" errors: rereference._bipolar's and ecog_common_average's
@@ -1020,7 +1125,8 @@ _CLEANED_OUTPUTS = ("dbs_bipolar", "dbs_commonavg", "ecog_bipolar", "ecog_common
 def _case_rows(cases_dir, study_id: str, block: str, stage: str):
     """
     The block's row of the case tables' blocks.csv and its study's targets from cases.csv, read with pandas.
-    Returns (the block row as a dict, a targets table with study_id, target1, target2 for select_erna_signals)
+    Returns (the block row as a dict, with the study's lead_model from cases.csv added ("" without that column), a
+        targets table with study_id, target1, target2 for select_erna_signals)
     Raises FileNotFoundError naming a missing table, errors.NotInCaseTable (E106) if the block or study isn't listed
     or is listed twice
     """
@@ -1041,6 +1147,9 @@ def _case_rows(cases_dir, study_id: str, block: str, stage: str):
     if len(targets) != 1:
         raise errors.NotInCaseTable(f"{study_id} is listed {len(targets)} times in cases.csv, not once")
     row = rows.iloc[0].to_dict()
+    #the study's lead model rides along with the block row (blocks.csv has no lead_model column of its own)
+    row["lead_model"] = tables["cases.csv"].loc[tables["cases.csv"]["study_id"] == study_id, "lead_model"].iloc[0] \
+        if "lead_model" in tables["cases.csv"] else ""
     #a target for each lead in place, so select_erna_signals can label every ERNA row
     in_place = row["leads_in_place"]
     if in_place not in ("1", "2"):
@@ -1050,6 +1159,11 @@ def _case_rows(cases_dir, study_id: str, block: str, stage: str):
             raise errors.NotInCaseTable(f"{study_id} has no target{k} in cases.csv, with {in_place} lead(s) in place")
     return row, targets
 
+
+#contact layout of each lead model clean_dbs's cases.csv names (column lead_model). All three are 8-contact directional
+#leads, numbered here c1 ventral ring, c2-c4 lower segments, c5-c7 upper segments, c8 dorsal ring, the layout her pairs
+#assume. The layout is the manufacturer's; that the lab wired each model to c1-c8 in this order is assumed, as she does
+LEAD_LAYOUTS = {"medtronic_directional_8": "1-3-3-1", "medtronic_sensight_8": "1-3-3-1", "boston_cartesia_8": "1-3-3-1"}
 
 #align.py low-passes at 8 kHz before it looks for the artifact peak: a lead stream sampled at 16 kHz or less can't
 #hold that filter (the cutoff must sit below half the sample rate)
@@ -1169,6 +1283,15 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
     if row["stim_contacts"] != "2-3-4":
         raise errors.StimContactsNotHandled(f"{study_id} {block_name}: stim contacts "
                                             f"{row['stim_contacts'] or 'blank'!r} in the block table")
+    #the pairs are written for one contact layout; the study's lead model must have it
+    model = row["lead_model"].strip()
+    block["lead_model"] = model
+    wanted = setting(profile, "lead_layout")
+    if LEAD_LAYOUTS.get(model) != wanted:
+        raise errors.UnknownLeadModel(f"{study_id}'s lead model in cases.csv is {model or 'blank'!r}, " +
+                                      (f"whose layout is {LEAD_LAYOUTS[model]}" if model in LEAD_LAYOUTS
+                                       else "which has no known contact layout") +
+                                      f"; the {profile} profile's pairs are for {wanted} leads")
     check_streams(h5_path, profile)
     try:
         layout = segment_block(h5_path, int(row["leads_in_place"]), profile)
@@ -1210,12 +1333,14 @@ def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None
         - a block whose case-table status isn't "match" (E107): "sheet_only" and "conflict" rows wait for a rule
         - stim contacts other than 2-3-4 in the block table (E108), until the overrides are written
         - a block name that isn't an increment run, or carries a do-not-use mark (E109)
-        - a block segment_block can't lay out from its own data, e.g. fewer than 2 cable moves (E110)
+        - a block segment_block can't lay out from its own data, e.g. fewer or more than 2 cable moves (E110)
         - a segment with no single-pulse average (E502), or a lead with no usable pair (E302)
         - a path that isn't a cleaned clean_dbs version 7 file, missing included (E112)
         - a file no profile fits (E111), or that fits another profile than the one asked for (E105)
         - a stream that can't be used as stored: not in volts, too low a sample rate, odd lead groups, a lead stream
           missing contacts of a lead in place, more than one lead stream (E113)
+        - a study whose lead model in cases.csv is blank or hasn't the profile's contact layout (E115)
+        - a file without /flags, or with a broken flag table (E116)
         - any other coded error on the way (ErnaError: a wrong profile, no pulse labels, too few cable moves ...)
     Anything else (a missing case table, a bug) raises.
 
