@@ -91,7 +91,7 @@ def test_raw_conditions_peaks_are_deartifact_segments_peaks(made_up):
     #the same finder on the same data before anything moves: every condition's trim peaks match deartifact_segment's
     segment, times, labels, averages, truth = made_up
     conditions, peaks = raw_conditions(averages, pair_gaps(segment, times, labels), FS)
-    _, deartifacted_peaks = deartifact_segment(averages, FS, blank=False)
+    _, deartifacted_peaks = deartifact_segment(averages, FS, blank=False, gaps=pair_gaps(segment, times, labels))
     assert set(peaks) == set(averages)
     for name in peaks:
         assert np.allclose(peaks[name], deartifacted_peaks[name]), name

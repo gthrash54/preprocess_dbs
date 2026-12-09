@@ -5,6 +5,29 @@ import mne
 from preprocess_dbs.pulses import _pair_position
 
 
+#the lead-in every stage 1 step assumes: an epoch starts 2 ms before its pulse. The de-artifacting and post-processing
+#windows count samples from that start (the stim at round(0.002 * fs) = 98 at 48.8 kHz), so it is fixed, not a choice
+LEAD_IN_S = 0.002
+
+
+def check_lead_in(averages: dict, fs: float, where: str) -> None:
+    """
+    Checks that every average starts LEAD_IN_S before its pulse, to the sample, as the steps after averaging assume
+    Input:
+    averages: {condition: MNE Evoked}, e.g. average_segment's result
+    fs: their sample rate in Hz
+    where: the step asking, for the message (e.g. "deartifact_segment")
+    Raises errors.EpochStartMismatch (E401) naming the conditions that start elsewhere, or that aren't sampled at fs
+    """
+    wanted = -round(LEAD_IN_S * fs)
+    odd = [f"{name} ({round(evoked.tmin * evoked.info['sfreq'])} samples at {evoked.info['sfreq']:g} Hz)"
+           for name, evoked in averages.items()
+           if round(evoked.tmin * evoked.info["sfreq"]) != wanted or evoked.info["sfreq"] != fs]
+    if odd:
+        raise errors.EpochStartMismatch(f"{where} needs every average to start {wanted} samples from its pulse at "
+                                        f"{fs:g} Hz (2 ms); these don't: {', '.join(odd)}")
+
+
 def make_epochs(raw, tmin=-0.002, tmax= 0.025, event= "stim", baseline=None):
     """
     Cuts a short window of signal around every event, e.g. every stim pulse
@@ -240,7 +263,7 @@ def average_segment(raw, times, labels, pair_tail=None):
 
     out = {}
     for condition, tmax in windows.items():
-        epochs = make_epochs(labelled, tmin=-0.002, tmax=tmax, event=condition)
+        epochs = make_epochs(labelled, tmin=-LEAD_IN_S, tmax=tmax, event=condition)
         data = average_condition(epochs)
-        out[condition] = mne.EvokedArray(data, epochs.info, tmin=-0.002, nave=len(epochs), comment=condition)
+        out[condition] = mne.EvokedArray(data, epochs.info, tmin=-LEAD_IN_S, nave=len(epochs), comment=condition)
     return out

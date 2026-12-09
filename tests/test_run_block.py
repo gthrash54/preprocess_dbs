@@ -165,3 +165,17 @@ def test_uh3021_increment1_depth1_runs(p1_h5):
     assert set(result["segments"]) == {"stim2", "stim3", "stim4"}
     assert set(result["measures"]["branch"]) == {"deartifacted", "not_deartifacted"}
     assert len(result["measures"]) == 3 * 2 * 41 * 5
+
+
+def test_no_erna_pair_left_is_a_partial_status(tmp_path, monkeypatch):
+    #select_erna_signals keeps nothing (e.g. every one of her 7 pairs held a stim or do-not-use contact): a status
+    #with its reason, not a crash or an empty "done"
+    from analyze_dbs import erna
+    path = tmp_path / "block.h5"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        make_block(path)
+        monkeypatch.setattr(erna, "select_erna_signals", lambda table, targets: table.iloc[0:0])
+        result = run_block(path, _cases(tmp_path / "cases"))
+    assert (result["status"], result["code"]) == ("partial", None)
+    assert "none of her 7 ERNA pairs survived" in result["reason"] and result["measures"].empty

@@ -175,3 +175,46 @@ def test_uh3021_stim2_epoch_lengths(p1_stim2):
     assert length["burst_1"] == 469
     assert length["burst_10"] == 12305
     assert [c for c, (n, k) in out["counts"]["dbs_bipolar"].items() if n != k] == ["burst_10"]
+
+
+#--- G3b: epochs overlapping a saturation stretch ---
+
+def test_epochs_overlapping_saturation_are_counted_and_still_averaged(stim2):
+    segment, outputs, times, labels = stim2
+    rows = segment["pulses"]
+    seg_times = np.asarray(times)[rows]
+    singles = [t for t, r in zip(seg_times, rows) if labels[r] == "single"]
+    #a stretch 1 ms after the 2nd single: inside that single's epoch only (singles are 100 ms apart or more)
+    flagged = dict(segment, saturated=[{"stream": "ecos", "channel": "lead1_c5", "start": singles[1] + 0.001,
+                                        "end": singles[1] + 0.002}])
+    some = {"dbs_bipolar": outputs["dbs_bipolar"]}
+    with pytest.warns(errors.SaturatedEpochs, match=r"\[W403\].*single 1 on \['lead1_c5'\]"):
+        out = average_conditions(some, flagged, times, labels, "synthetic")
+    assert out["saturated"] == {"single": (1, ["lead1_c5"])}
+    #nothing is dropped: the same averages as without the flag
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        plain = average_conditions(some, segment, times, labels, "synthetic")
+    assert plain["saturated"] == {}
+    assert out["counts"] == plain["counts"]
+    assert np.array_equal(out["averages"]["dbs_bipolar"]["single"].data, plain["averages"]["dbs_bipolar"]["single"].data)
+
+
+def test_a_profile_with_another_epoch_start_stops_averaging(stim2, monkeypatch):
+    from preprocess_dbs.pipeline import PROFILES
+    segment, outputs, times, labels = stim2
+    monkeypatch.setitem(PROFILES["stage1"], "t0_ms", -1.0)
+    with pytest.raises(errors.EpochStartMismatch):
+        average_conditions(outputs, segment, times, labels, "synthetic")
+
+
+def test_saturated_epoch_count_skips_epochs_past_the_data_and_allows_a_sample():
+    from preprocess_dbs.pipeline import _saturated_epochs
+    fs = 48828.125
+    times = [1.0, 1.1, 1.4, 1.7, 2.0] #singles: each epoch runs -2 ms to +99.9 ms (the shortest gap less 0.1 ms)
+    labels = ["single"] * 5           #the last has no next pulse, so no window
+    #the data stop at 1.75 s: the 1.7 s single's epoch (to 1.7999 s) is past it and dropped by MNE
+    segment = {"t1": 0.998, "t2": 1.75, "saturated": [
+        {"stream": "ecos", "channel": "lead1_c5", "start": 1.76, "end": 1.77}, #only in the dropped epoch
+        {"stream": "ecos", "channel": "lead1_c6", "start": 1.30, "end": 1.398 - 0.5 / fs}]} #half a sample before the 1.4 s epoch
+    assert _saturated_epochs(segment, times, labels, None, fs) == {"single": (1, ["lead1_c6"])}
