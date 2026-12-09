@@ -80,20 +80,27 @@ def _case_row_text(cases_dir, facts: dict) -> str:
         return ""
     rows = {}
     for name, keys in (("blocks.csv", ("subject", "block", "stage")), ("cases.csv", ("subject",)),
-                       ("motif_runs.csv", ("subject", "block")), ("motif_run_table.csv", ("subject", "block"))):
-        if name == "motif_run_table.csv" and str(facts.get("cohort", "")).lower() not in ("motif", "dlpfc"):
+                       ("motif_runs.csv", ("subject", "block")), ("motif_run_table.csv", ("subject", "block")),
+                       ("case_rows.csv", ("subject", "block"))):
+        if name in ("motif_run_table.csv", "case_rows.csv") and \
+                str(facts.get("cohort", "")).lower() not in ("motif", "dlpfc"):
             continue #read only for cortical-stimulation runs, so other blocks' fingerprints don't depend on it
         path = Path(cases_dir) / name
         if not path.is_file():
             rows[name] = "missing"
             continue
-        table = pd.read_csv(path, dtype=str, keep_default_na=False)
-        columns = {"subject": "study_id", "block": "run_id" if name.startswith("motif_run") else "block",
+        try:
+            table = pd.read_csv(path, dtype=str, keep_default_na=False)
+        except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError):
+            rows[name] = "unreadable" #the step that reads it refuses the block with its own code
+            continue
+        columns = {"subject": "study_id", "block": "run_id" if name.startswith(("motif_run", "case_rows")) else "block",
                    "stage": "stage"}
         mask = pd.Series(True, index=table.index)
         for key in keys:
             if columns[key] in table:
-                mask &= table[columns[key]] == str(facts.get(key, ""))
+                #stripped as read_case_rows strips them, so a padded key still finds its row
+                mask &= table[columns[key]].str.strip() == str(facts.get(key, "")).strip()
         rows[name] = table[mask].to_csv(index=False)
     return json.dumps(rows, sort_keys=True)
 

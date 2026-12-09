@@ -265,13 +265,36 @@ def run_table_row(cases_dir, study_id, run_id):
     return (triplet if len(triplet) else rows).iloc[0].to_dict()
 
 
+def recording_row(cases_dir, study_id, run_id) -> dict:
+    """
+    The recording's case facts: from case_rows.csv (case_rows.py's format, every value with its status) when the
+    case-table folder has one, otherwise from motif_run_table.csv (run_table_row: values with no status)
+    Returns {"stage", "site", "recording_target", "recording_side", "lead_model", "case_status", "case_row"}: values ""
+        when not documented, case_status as case_rows.status_text ("source=motif_run_table" when it came from the run
+        table), case_row every value of the row as JSON (case_rows.row_text, or the run table's row)
+    Raises errors.CaseRowsBroken (E118) for a case_rows.csv that breaks its format, errors.NotInCaseTable (E106) when
+        the recording isn't in the table read
+    """
+    from preprocess_dbs import case_rows
+    path = Path(cases_dir) / "case_rows.csv" if cases_dir is not None else None
+    if path is not None and path.is_file():
+        row = case_rows.case_row(case_rows.read_case_rows(path), study_id, run_id)
+        return {k: row[k] for k in ("stage", "site", "recording_target", "recording_side", "lead_model")} | {
+            "case_status": case_rows.status_text(row), "case_row": case_rows.row_text(row)}
+    row = run_table_row(cases_dir, study_id, run_id)
+    return {"stage": row.get("stage", ""), "site": row.get("site", ""),
+            "recording_target": row.get("recording_target", ""),
+            "recording_side": row.get("recording_hemisphere", ""), "lead_model": "",
+            "case_status": "source=motif_run_table", "case_row": json.dumps(row)}
+
+
 def cortical_front(h5_path, cases_dir, block: dict) -> dict:
     """
     The checks of a cortical-stimulation recording before its signal is averaged, shared by check.check_block and
-    run_cortical: a cleaned file the cortical profile fits, usable streams, its motif_run_table.csv row, the pulse
+    run_cortical: a cleaned file the cortical profile fits, usable streams, its case row (recording_row), the pulse
     audit, the train labels and the probes
     Input: as run_cortical; block is filled in as the facts are read (study_id, block, stage, stim_site, target1,
-        lead_model), so a refusal still reports what was found
+        lead_model, case_status, case_row), so a refusal still reports what was found
     Returns: {"streams", "lead" (the lead stream's name), "site", "audit" (stim_audit's dict), "times", "labels",
         "probes" (rows of the probes), "dropped" (Counter), "duration" (s), "label_warnings" (text)}
     Raises the coded errors run_cortical lists
@@ -289,9 +312,12 @@ def cortical_front(h5_path, cases_dir, block: dict) -> dict:
     streams = check_streams(h5_path, PROFILE)
     lfp = [name for name, k in streams.items() if k == "lfp"]
     lead = [name for name in lfp if "lead" in name] or lfp
-    row = run_table_row(cases_dir, facts["subject"], facts["block"])
-    site = row.get("site", "").strip() or "unknown"
-    block.update(stage=row.get("stage", ""), stim_site=site, target1=row.get("recording_target", ""), lead_model="")
+    row = recording_row(cases_dir, facts["subject"], facts["block"])
+    site = row["site"].strip() or "unknown"
+    block.update(stage=row["stage"], stim_site=site, target1=row["recording_target"], lead_model=row["lead_model"],
+                 case_status=row["case_status"], case_row=row["case_row"])
+    if "/" in site: #it names the block file's segment
+        raise errors.NotInCaseTable(f"the stim site {site!r} holds '/', which can't name a segment")
     audit = stim_audit(h5_path)
     if not audit["passes"]:
         raise errors.PulseAuditFailed(f"{len(audit['missing'])} marker(s) with no artifact, {len(audit['duplicates'])} "
@@ -322,13 +348,13 @@ def run_cortical(h5_path, cases_dir, crop_ms=None) -> dict:
     One cortical-stimulation recording (MOTIF or DLPFC) from its cleaned file to ERNA measures, in memory: run_block's
     result for profile "cortical" (run_block calls this). The module docstring lists the steps
     Returns run_block's dict. "block" holds study_id, block (the run ID), stage, stim_site, target1 (the recording
-    target, from motif_run_table.csv), lead_model ("": not documented); "segments" one segment named after the stim
-    site, with "counts", "saturated", "cleaned" ({output: clean_probe's dict}) and "pulses" (the audit's and the
+    target), lead_model ("" when not documented) and case_status, from recording_row; "segments" one segment named
+    after the stim site, with "counts", "saturated", "cleaned" ({output: clean_probe's dict}) and "pulses" (the audit's and the
     labels' tallies, the lag); "measures" one row per DBS bipolar pair of the probe average
     Refused (status "refused", with the code): not a cleaned file (E112), no profile or another profile fits (E111,
-    E105), unusable streams (E113), not in motif_run_table.csv (E106), a failed pulse audit (E117), no probe (E202), a
-    lead with fewer than 2 usable contacts (E302, also from check_block) or no usable pair (E302), a broken flag
-    table (E116)
+    E105), unusable streams (E113), not in case_rows.csv or motif_run_table.csv (E106), a broken case_rows.csv
+    (E118), a failed pulse audit (E117), no probe (E202), a lead with fewer than 2 usable contacts (E302, also from
+    check_block) or no usable pair (E302), a broken flag table (E116)
     """
     import pandas as pd
     from analyze_dbs import erna

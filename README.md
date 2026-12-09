@@ -128,6 +128,8 @@ Import each function from its module, for example `from preprocess_dbs.pulses im
 | `epoch.make_epochs(raw, tmin=-0.002, tmax=0.025, event="stim", baseline=None)` | Cuts one window around every event of one name. The default window isn't the lab's (the lab runs each epoch to the next pulse, see `condition_windows`). |
 | `epoch.select_pulses(raw, gap_before=0.05, gap_after=0.0)` | Keeps the pulses with at least `gap_before` seconds of quiet before them (by default the first pulse of each pair or burst), and optionally `gap_after` after. |
 
+| `case_rows.read_case_rows(path)` | Reads the case-row table for recordings with no lab sheet (MOTIF, DLPFC): one row per recording, each value (stage, site, stim contacts, current, recording target and side, lead model, reference) with its status, `documented`, `inferred` or `not documented`. Refuses a table that breaks the format (E118), listing every problem. `examples/case_rows.csv` is a made-up example; put the real one in the case-table folder as `case_rows.csv`, and the cortical path reads it before `motif_run_table.csv`. |
+
 The labeling and window functions warn or stop with a clear message when they can't do their job, instead of handing back a guessed result.
 
 ## Where it stands

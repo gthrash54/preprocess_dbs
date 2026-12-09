@@ -22,7 +22,10 @@ config_hash, commit and release to the root attributes (version 1 had none; no v
                                    stim_site (as far as read; a refused block can stop before some are known: missing
                                    ones are absent). target1/target2 are cases.csv's targets of lead 1 and lead 2.
                                    Cortical stimulation (MOTIF, DLPFC): block is the run ID, stim_site the stimulated
-                                   strip's site and target1 the recording target, both from motif_run_table.csv
+                                   strip's site and target1 the recording target, from case_rows.csv (or
+                                   motif_run_table.csv without one); case_status says which of the row's values were
+                                   documented, inferred or not documented (case_rows.status_text), case_row
+                                   every value of the row with its status and the notes, as JSON
     /segments/<stim>        one group per stim contact segment ("stim2", "stim3", "stim4"; cortical stimulation: one,
                             named after the stim site); none when refused, even if some segments ran before the
                             refusal
@@ -57,7 +60,7 @@ BLOCK_FILE_VERSION = 2
 #the outputs written by default: the ERNA is measured on the DBS bipolar pairs. Others can be asked for
 DEFAULT_OUTPUTS = ("dbs_bipolar",)
 _BLOCK_KEYS = ("study_id", "block", "stage", "depth", "increment", "stim_lead", "lead_model", "target1", "target2",
-               "stim_site")
+               "stim_site", "case_status", "case_row")
 _TEXT = h5py.string_dtype("utf-8")
 
 
