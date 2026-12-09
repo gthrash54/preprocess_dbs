@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from preprocess_dbs.postprocess import filter_rest
 from preprocess_dbs.postprocess import moving_mean
 from preprocess_dbs.postprocess import smoothing_features
 from preprocess_dbs.postprocess import trim_to_artifact
@@ -879,3 +880,55 @@ def test_uh3021_lengths_against_her_postprocessed_files(uh3021_reference):
             assert crop_and_demean(trimmed, 48828.125).shape[1] == hers + 1, condition
             if data.shape[1] > 3000:
                 assert crop_and_demean(trimmed, 48828.125, crop_ms=45).shape[1] == 2295
+
+
+#her rest filters run in MATLAB R2026a (designfilt + filtfilt, postprocess.m:478-524) on the made-up signal below;
+#sample index (from 0) and her value, 15 significant digits
+_REST_MATLAB = {
+    "dbs": (48828.125, [(0, -3.14696959358154e-05), (4, -3.16473601280466e-05), (997, -1.54966040149684e-05),
+                        (5982, 4.95979374294514e-07), (10967, -2.86124650766371e-05), (12961, -3.02651180540089e-05),
+                        (23928, 2.64208049255912e-05), (24413, 1.4666383035893e-05)]),
+    "ecog": (48828.125, [(0, -2.64830413050893e-05), (4, -2.6658975447499e-05), (997, -1.00615796755128e-05),
+                         (5982, 8.62695023520898e-06), (10967, -1.72698351654902e-05), (12961, -1.75860607783928e-05),
+                         (23928, 4.47223559215887e-05), (24413, 3.30791081160394e-05)]),
+    "emg": (12207.03125, [(0, -2.76331002260271e-05), (4, -2.75580495166645e-05), (997, -1.04114739029067e-05),
+                          (3988, -7.12268117251028e-06), (5982, 2.61808350484437e-05), (6103, 1.35131902304786e-05)]),
+}
+
+
+def _rest_signal(fs):
+    #0.5 s: drift, 3 Hz, 60 Hz, 2 kHz and a step at 0.25 s (the same formula as the MATLAB run)
+    t = np.arange(int(np.floor(0.5 * fs + 0.5))) / fs
+    return (1e-4 * t + 2e-5 * np.sin(2 * np.pi * 3 * t) + 1e-5 * np.sin(2 * np.pi * 60 * t)
+            + 5e-6 * np.sin(2 * np.pi * 2000 * t) + 3e-6 * (t > 0.25))
+
+
+@pytest.mark.parametrize("channel_type", ["dbs", "ecog", "emg"])
+def test_filter_rest_matches_her_matlab_filters(channel_type):
+    fs, expected = _REST_MATLAB[channel_type]
+    filtered = filter_rest(_rest_signal(fs), fs, channel_type)
+    index, value = np.array(expected).T
+    np.testing.assert_allclose(filtered[index.astype(int)], value, rtol=0, atol=1e-6 * np.max(np.abs(value)))
+
+
+def test_filter_rest_filters_each_channel_alone_and_keeps_the_input():
+    fs = 48828.125
+    one = _rest_signal(fs)
+    two = np.vstack([one, 2 * one])
+    kept = two.copy()
+    filtered = filter_rest(two, fs, "dbs")
+    assert filtered.shape == two.shape and np.array_equal(two, kept)
+    np.testing.assert_allclose(filtered[0], filter_rest(one, fs, "dbs"))
+    np.testing.assert_allclose(filtered[1], 2 * filtered[0]) #linear, row by row
+    #the high-pass takes the offset away: a constant comes out near zero
+    for channel_type in ("dbs", "ecog"):
+        assert np.max(np.abs(filter_rest(np.full(5000, 1e-3), fs, channel_type))) < 1e-9
+
+
+def test_filter_rest_refuses_what_it_cannot_filter():
+    with pytest.raises(ValueError, match="channel type"):
+        filter_rest(np.zeros(100), 1000.0, "eeg")
+    with pytest.raises(ValueError, match="too short"):
+        filter_rest(np.zeros(2), 1000.0, "dbs")
+    with pytest.raises(ValueError, match="NaN"):
+        filter_rest(np.r_[np.zeros(50), np.nan, np.zeros(50)], 1000.0, "dbs")
