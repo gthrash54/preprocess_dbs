@@ -26,6 +26,8 @@ from preprocess_dbs.rereference import ecog_rereference
 from preprocess_dbs.rereference import ecog_common_average
 from preprocess_dbs.emg import downsample_emg
 from preprocess_dbs import errors
+from preprocess_dbs.blocks import parse_block_name
+from preprocess_dbs.to_mne import to_mne
 
 
 #PROFILES holds the settings each stage runs with, one profile per family of recordings that is processed the same way.
@@ -555,7 +557,10 @@ def preprocess_segment(raw: mne.io.BaseRaw, segment: dict | None, leads: list[st
     raw = add_virtual_rings(raw, leads)
 
     #2 DBS. dbs_rereference leaves the ECoG contacts in as single channels, so .pick("dbs") keeps only the DBS pairs
-    dbs_bipolar = dbs_rereference(raw, leads).pick("dbs")
+    try:
+        dbs_bipolar = dbs_rereference(raw, leads).pick("dbs")
+    except ValueError as error: #no lead has a single usable pair
+        raise errors.NoUsablePair(str(error)) from error
     #dbs_rereference stops only when no lead has a pair. With two leads, one can still have none (only c4 and c5 usable
     #make no pair of the 21), so check each lead
     for lead in leads:
@@ -651,8 +656,8 @@ def average_conditions(outputs: dict, segment: dict, times, labels, study_id: st
           plain burst (parse.m:391-392), even when data follows it. Here a condition's window comes from its next
           pulse, and an epoch that runs past the output's data is dropped by MNE and counted. The two agree on uh3021
           (its last burst_10 is the segment's last group, and its 250 ms window runs past the last pulse + 50 ms), but
-          a segment whose last burst isn't its last group keeps that burst_10 here. Method or bug is open (on the list
-          for Garrett)
+          a segment whose last burst isn't its last group keeps that burst_10 here. Garrett chose this over her rule on
+          2026-12-08
         - each condition's epochs share its shortest window (see epoch.condition_windows)
     Run on real data: uh3021 increment1 depth1 stim2 (lengths in the test). Not run on a doubled-period patient's block,
     a second-lead block or any other cohort: stage 2 and cortical stimulation stop earlier, at block_labels
@@ -1004,4 +1009,175 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
         #"ok" only if something came out with at least one channel in it
         if not any(np.isfinite(evoked.data).any() for evoked in finished_all.values()):
             out["status"][branch] = "no condition could be post-processed"
+    return out
+
+
+#the outputs clean_conditions runs on, in average_conditions' names. EMG isn't de-artifacted or measured
+_CLEANED_OUTPUTS = ("dbs_bipolar", "dbs_commonavg", "ecog_bipolar", "ecog_commonavg")
+
+
+def _case_rows(cases_dir, study_id: str, block: str, stage: str):
+    """
+    The block's row of the case tables' blocks.csv and its study's targets from cases.csv, read with pandas.
+    Returns (the block row as a dict, a targets table with study_id, target1, target2 for select_erna_signals)
+    Raises FileNotFoundError naming a missing table, errors.NotInCaseTable (E106) if the block or study isn't listed
+    or is listed twice
+    """
+    import pandas as pd
+    cases_dir = Path(cases_dir)
+    tables = {}
+    for name in ("blocks.csv", "cases.csv"):
+        path = cases_dir / name
+        if not path.is_file():
+            raise FileNotFoundError(f"no {name} in the case-table folder {cases_dir}")
+        tables[name] = pd.read_csv(path, dtype=str, keep_default_na=False)
+    blocks = tables["blocks.csv"]
+    rows = blocks[(blocks["study_id"] == study_id) & (blocks["block"] == block) & (blocks["stage"] == stage)]
+    if len(rows) != 1:
+        raise errors.NotInCaseTable(f"{study_id} {stage} {block} is listed {len(rows)} times in blocks.csv, not once")
+    targets = tables["cases.csv"]
+    targets = targets[targets["study_id"] == study_id][["study_id", "target1", "target2"]]
+    if len(targets) != 1:
+        raise errors.NotInCaseTable(f"{study_id} is listed {len(targets)} times in cases.csv, not once")
+    row = rows.iloc[0].to_dict()
+    #a target for each lead in place, so select_erna_signals can label every ERNA row
+    in_place = row["leads_in_place"]
+    if in_place not in ("1", "2"):
+        raise errors.NotInCaseTable(f"{study_id} {block}: leads_in_place is {in_place or 'blank'!r}, not 1 or 2")
+    for k in range(1, int(in_place) + 1):
+        if not targets.iloc[0][f"target{k}"].strip():
+            raise errors.NotInCaseTable(f"{study_id} has no target{k} in cases.csv, with {in_place} lead(s) in place")
+    return row, targets
+
+
+def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None = None) -> dict:
+    """
+    One stage 1 increment block from its cleaned file to ERNA measures, in memory: Sarah's preprocess, parse,
+    deartifact and postprocess for each of its three stim contacts, then her ERNA parameters for her 7 pairs. Nothing
+    is written (write_block comes later). Volts throughout: the measure table's RMS and amplitudes are in V, hers in mV.
+    A block this can't run comes back refused, with the error's code and message, instead of raising, so a cohort run
+    goes on to the next block. These are refused:
+        - a block missing from the case tables, or listed twice, or a study without a target for a lead in place (E106)
+        - a block whose case-table status isn't "match" (E107): "sheet_only" and "conflict" rows wait for a rule
+        - stim contacts other than 2-3-4 in the block table (E108), until the overrides are written
+        - a block name that isn't an increment run, or carries a do-not-use mark (E109)
+        - a block segment_block can't lay out from its own data, e.g. fewer than 2 cable moves (E110)
+        - a segment with no single-pulse average (E502), or a lead with no usable pair (E302)
+        - a file whose stage isn't the profile's (E105)
+        - any other coded error on the way (ErnaError: a wrong profile, no pulse labels, too few cable moves ...)
+    Anything else (a missing file, a bug) raises.
+
+    Input:
+    h5_path: a cleaned stage 1 file from clean_dbs (version 7), e.g. .../uh3021/stage1/increment1_depth1.h5. Its info
+        attributes give the study (subject), block and stage
+    cases_dir: the folder holding the case tables blocks.csv (study_id, block, stage, leads_in_place, stim_contacts,
+        status) and cases.csv (study_id, target1, target2), as clean_dbs writes them
+    profile: a PROFILES name; only "stage1" runs today (segment_block and clean_conditions refuse the others)
+    crop_ms: passed to clean_conditions. None: her current end rule; 45: her June rule
+    Returns: {
+        "status": "done", "partial" (it ran, but a branch the profile measures didn't run for some segment, e.g. no
+            refractory pair, or no ERNA pair survived: "reason" says which) or "refused",
+        "code": None, or the refusal's code (e.g. "E108"),
+        "reason": "" or why it was refused or partial,
+        "block": {"study_id", "block", "stage", "depth", "increment", "stim_lead"} (as far as it was read),
+        "segments": {"stim2": {"counts": average_conditions' counts, "cleaned": {output: clean_conditions' result}},
+                     ...},
+        "measures": a pandas DataFrame, one row per (stim contact, branch, condition, ERNA pair): study_id, block,
+            depth, stim_contact ("stim2" ...), stim_lead, branch, condition, channel, lead, target, stimulating, then
+            erna_measures' columns (rms, reason, n_peaks, freq, duration, latencies_*, amplitudes_*, intervals_*).
+            Empty when refused
+    }
+    Raises ImportError with an install hint if analyze_dbs isn't installed, and UnknownProfile (E103) for a profile
+    that doesn't exist (both stop every block, so they aren't statuses)
+    The measures cover every condition that came out of clean_conditions, under this pipeline's names (paired_0.45_1,
+    burst_3 ...), and both leads' pairs when two are in place (stimulating says which lead was stimulated). Her
+    parameter script keeps a mapped subset of conditions, in mV, with 4 peak slots; that subset and the conversion
+    belong to the cohort tables. The stimulated lead is segment_block's guess (the newest lead in place), on Walker's
+    list
+    Not done here: the rest window and its filters, the z-scores and coastline index (they need several blocks), her
+    hand exclusions, the overrides for blocks not stimulated 2-3-4, writing files
+    """
+    import pandas as pd
+    #a caller's mistake, not the block's: an unknown profile raises here instead of becoming a refusal
+    setting(profile, "block_split")
+    try:
+        from analyze_dbs import erna
+    except ImportError as error:
+        raise ImportError("run_block measures the ERNA with analyze_dbs: install it in this environment "
+                          "(pip install -e path/to/analyze_dbs)") from error
+    out = {"status": "refused", "code": None, "reason": "", "block": {}, "segments": {}, "measures": pd.DataFrame()}
+    try:
+        with h5py.File(h5_path, "r") as f:
+            info = dict(f["info"].attrs)
+        study_id, block_name, stage = str(info["subject"]), str(info["block"]), str(info["stage"])
+        out["block"] = {"study_id": study_id, "block": block_name, "stage": stage}
+        if stage != profile:
+            raise errors.WrongProfile(f"the file says {stage!r}, and run_block was asked for the {profile!r} profile")
+        name = parse_block_name(block_name)
+        if name is None or name["dnu"]:
+            raise errors.NotAnIncrementRun(f"{block_name} " + ("isn't an increment run" if name is None
+                                                               else "carries a do-not-use mark"))
+        out["block"].update(depth=name["depth_label"], increment=name["increment"])
+        row, targets = _case_rows(cases_dir, study_id, block_name, stage)
+        if row["status"] != "match":
+            raise errors.CaseNotSettled(f"{study_id} {block_name}: case-table status {row['status'] or 'blank'!r}")
+        if row["stim_contacts"] != "2-3-4":
+            raise errors.StimContactsNotHandled(f"{study_id} {block_name}: stim contacts "
+                                                f"{row['stim_contacts'] or 'blank'!r} in the block table")
+        try:
+            layout = segment_block(h5_path, int(row["leads_in_place"]), profile)
+        except errors.ErnaError:
+            raise
+        except ValueError as error: #the block's own data: too few cable moves, no pulse table, no lfp stream ...
+            raise errors.BlockNotLaidOut(str(error)) from error
+        stim_lead = f"lead{layout['stim_lead']}"
+        out["block"]["stim_lead"] = stim_lead
+        times, labels = block_labels(h5_path, profile)
+        lfp = [s for s, kind in layout["streams"].items() if kind == "lfp"]
+        emg_streams = [s for s, kind in layout["streams"].items() if kind == "emg"]
+        confirmed_only = _confirmed_only(profile) #the same pulse rows as segment_block and block_labels count
+        signal_rows, problems = [], []
+        for segment_name, segment in layout["segments"].items():
+            raw = drop_absent_lead(to_mne(h5_path, lfp[0], segment["t1"], segment["t2"], confirmed_only=confirmed_only),
+                                   layout["absent_channels"])
+            emg = None
+            if emg_streams:
+                try:
+                    emg = to_mne(h5_path, emg_streams[0], segment["t1"], segment["t2"], confirmed_only=confirmed_only)
+                except ValueError as error: #EMG isn't measured: a short EMG stream mustn't stop the DBS
+                    errors.warn(errors.NoUsableEmg, f"{segment_name}: {error}")
+            outputs = preprocess_segment(raw, segment, layout["leads"], emg=emg)
+            averaged = average_conditions(outputs, segment, times, labels, study_id)
+            if "single" not in averaged["averages"]["dbs_bipolar"]:
+                raise errors.NoSinglePulse(f"{segment_name} has no single-pulse average")
+            gaps = pair_gaps(segment, times, labels)
+            cleaned = {output: clean_conditions(averaged["averages"][output], gaps, raw.info["sfreq"], profile,
+                                                crop_ms=crop_ms)
+                       for output in _CLEANED_OUTPUTS if output in averaged["averages"]}
+            out["segments"][segment_name] = {"counts": averaged["counts"], "cleaned": cleaned}
+            #the ERNA is measured on the DBS bipolar pairs, for each branch the profile measures
+            for branch in setting(profile, "measure_branches"):
+                if cleaned["dbs_bipolar"]["status"][branch] != "ok":
+                    problems.append(f"{segment_name} {branch}: {cleaned['dbs_bipolar']['status'][branch]}")
+                for condition, evoked in (cleaned["dbs_bipolar"][branch] or {}).items():
+                    for channel, signal in zip(evoked.ch_names, evoked.data):
+                        signal_rows.append({"study_id": study_id, "block": block_name, "depth": name["depth_label"],
+                                            "stim_contact": segment_name, "stim_lead": stim_lead, "branch": branch,
+                                            "condition": condition, "channel": channel, "_signal": signal,
+                                            "_times_ms": evoked.times * 1000, "_fs": evoked.info["sfreq"]})
+    except errors.ErnaError as error:
+        out["code"], out["reason"] = error.code, str(error)
+        return out
+    #her 7 pairs, with lead, target and stimulating; then each one's measures
+    columns = ["study_id", "block", "depth", "stim_contact", "stim_lead", "branch", "condition", "channel", "_signal",
+               "_times_ms", "_fs"]
+    table = erna.select_erna_signals(pd.DataFrame(signal_rows, columns=columns), targets)
+    measures = [erna.erna_measures(r["_signal"], r["_times_ms"], r["_fs"], max_peaks=setting(profile, "max_peaks"))
+                for _, r in table.iterrows()]
+    table = pd.concat([table.drop(columns=["_signal", "_times_ms", "_fs"]).reset_index(drop=True),
+                       pd.DataFrame(measures, index=range(len(measures)))], axis=1)
+    if table.empty:
+        problems.append("none of her 7 ERNA pairs survived")
+    #done: every segment gave every branch the profile measures, and there are ERNA rows. Otherwise partial, with why
+    out.update(status="partial" if problems else "done", reason="; ".join(problems), measures=table)
     return out
