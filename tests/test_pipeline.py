@@ -6,8 +6,10 @@ import numpy as np
 import pytest
 from preprocess_dbs import errors
 from preprocess_dbs.deartifact import deartifact_segment
-from preprocess_dbs.pipeline import (PROFILES, PROVISIONAL, BUILT_IN, impedance_times, block_streams, drop_absent_lead,
-                                     segment_block, preprocess_segment)
+from preprocess_dbs.pipeline import (PROFILES, PROVISIONAL, BUILT_IN, REQUIRED, setting, impedance_times, block_streams,
+                                     drop_absent_lead, segment_block, preprocess_segment)
+from preprocess_dbs.epoch import make_epochs
+from preprocess_dbs.postprocess import choose_detrend
 
 
 def _three_runs(start=30.0):
@@ -31,6 +33,7 @@ def _fake_block(path, times=None, impedance=None, flags=True, confirmed=None,
         s.create_dataset("time", data=times)
         s.create_dataset("voice", data=np.array(["A"] * len(times), dtype="S1"))
         s.create_dataset("confirmed", data=confirmed)
+        s.create_dataset("count", data=np.ones(len(times), dtype=int)) #TDT logs a group size per pulse (all singles here)
         if flags:
             fl = f.create_group("flags")
             for amp, checks in (impedance or {}).items():
@@ -56,29 +59,69 @@ LEAD2 = [f"lead2_c{k}" for k in range(1, 9)]
 
 #PROFILES
 
-def test_each_provisional_setting_names_its_walker_question():
-    #the plan's test line: each provisional setting is marked, with the Walker question it answers
-    assert set(PROVISIONAL) == set(PROFILES) #every stage has both
+#the settings in each profile that are neither provisional nor unset: Sarah's method as her code runs it (stage 1 and
+#stage 2), or a fact of how the files are laid out (cortical). A setting added without being sorted fails below
+_FIXED = {
+    "stage1": {"stream_types", "pulse_rows", "labeller", "block_split", "stim_site", "lead_layout", "pairs", "t0_ms",
+               "epoch_end", "average_baseline_ms", "artifact", "short_epochs", "measure_window_ms", "measure_branches",
+               "row_keys", "bad_channels"},
+    "stage2": {"stream_types", "pulse_rows", "labeller", "stim_site", "lead_layout", "pairs", "t0_ms", "epoch_end",
+               "average_baseline_ms", "artifact", "measure_branches", "row_keys", "bad_channels"},
+    "cortical": {"stream_types", "stim_site", "bad_channels"},
+}
+
+
+def test_every_profile_has_the_same_settings():
+    names = set(PROFILES["stage1"])
+    assert set(PROFILES) == {"stage1", "stage2", "cortical"}
+    for profile in PROFILES.values():
+        assert set(profile) == names
+
+
+def test_each_provisional_setting_names_its_question():
+    #each provisional setting is marked, with the Walker question or the written rule it comes from
+    assert set(PROVISIONAL) == set(PROFILES) #every profile has both
     for stage, marks in PROVISIONAL.items():
-        for setting, question in marks.items():
-            assert setting in PROFILES[stage], f"{stage}: {setting} is marked provisional but isn't a setting"
-            assert re.search(r"Q\d+", question), f"{stage}: {setting} doesn't say which question it answers"
+        for name, question in marks.items():
+            assert name in PROFILES[stage], f"{stage}: {name} is marked provisional but isn't a setting"
+            assert PROFILES[stage][name] is not REQUIRED and PROFILES[stage][name] is not None, f"{stage}: {name}"
+            assert re.search(r"Q\d+|MOTIF rule", question), f"{stage}: {name} doesn't say which question it answers"
 
 
 def test_the_working_answers_so_far_are_all_marked():
-    #the working answers in the profile on 2026-12-03, each with its question (Q7's was set by Claude and is Garrett's
-    #to confirm). Taking a mark off fails here
-    marked = {setting: re.search(r"Q\d+", question).group(0) for setting, question in PROVISIONAL["stage1"].items()}
-    assert marked == {"blank_template": "Q1", "measure_branches": "Q7", "max_peaks": "Q8", "zscore_pre_ms": "Q4",
-                      "zscore_post_ms": "Q4", "zscore_baseline_condition": "Q4"}
-    assert PROVISIONAL["stage2"] == {} #no stage 2 answer has been given yet
+    #the stage 1 working answers on 2026-12-03, each with its question (Q7's was set by Claude and is Garrett's to
+    #confirm). Taking a mark off fails here
+    marked = {name: re.search(r"Q\d+", question).group(0) for name, question in PROVISIONAL["stage1"].items()}
+    assert marked == {"blank_template": "Q1", "max_peaks": "Q8", "zscore_pre_ms": "Q4", "zscore_post_ms": "Q4",
+                      "zscore_baseline_condition": "Q4"}
 
 
-def test_a_new_setting_has_to_be_sorted_into_provisional_or_hers():
-    #the only settings that aren't provisional. A setting added to PROFILES without a mark fails here, so someone has to
-    #decide whether it answers an open question
-    for stage in PROFILES:
-        assert set(PROFILES[stage]) - set(PROVISIONAL[stage]) == {"t0_ms"}
+def test_a_new_setting_has_to_be_sorted():
+    #every setting is provisional, fixed (hers, or a fact of the files), None (the step doesn't happen) or REQUIRED
+    for stage, profile in PROFILES.items():
+        unset = {name for name, value in profile.items() if value is None or value is REQUIRED}
+        assert set(profile) - set(PROVISIONAL[stage]) - unset == _FIXED[stage], stage
+
+
+def test_unchosen_settings_are_the_ones_nobody_has_answered():
+    #what stays REQUIRED as of 2026-12-08: stage 2 beyond her epoch layout and template, and the cortical baseline
+    #questions that need a single pulse it doesn't have
+    required = {stage: {n for n, v in profile.items() if v is REQUIRED} for stage, profile in PROFILES.items()}
+    assert required["stage1"] == set()
+    assert required["stage2"] == {"measure_window_ms", "zscore_pre_ms", "zscore_post_ms", "zscore_baseline_condition"}
+    assert required["cortical"] == {"short_epochs", "zscore_pre_ms", "zscore_post_ms", "zscore_baseline_condition"}
+
+
+def test_setting_returns_a_value_and_refuses_an_unchosen_one():
+    assert setting("stage1", "blank_template") is True
+    assert setting("stage2", "block_split") is None #no split: a value, not a refusal
+    with pytest.raises(errors.SettingNotChosen, match=r"\[E104\].*stage2.*measure_window_ms"):
+        setting("stage2", "measure_window_ms")
+    with pytest.raises(errors.UnknownProfile, match=r"\[E103\].*stage3"):
+        setting("stage3", "t0_ms")
+    with pytest.raises(errors.UnknownProfile, match=r"\[E103\].*t0"):
+        setting("stage1", "t0")
+    assert repr(REQUIRED) == "REQUIRED"
 
 
 def test_built_in_answers_name_their_question_and_are_not_settings():
@@ -102,6 +145,29 @@ def test_both_artifact_branches_are_measured():
     assert PROFILES["stage1"]["measure_branches"] == ("deartifacted", "not_deartifacted")
 
 
+def test_stage1_epoch_and_baseline_settings_match_the_functions():
+    #make_epochs starts 2 ms before the pulse. average_condition subtracts the mean over the profile's window, counted
+    #from the epoch start: on a ramp (value = sample number) that mean is the window's middle sample
+    from preprocess_dbs.epoch import average_condition
+    assert PROFILES["stage1"]["t0_ms"] / 1000 == inspect.signature(make_epochs).parameters["tmin"].default
+    fs = 48828.125
+    ramp = np.arange(1000, dtype=float)
+    epochs = mne.EpochsArray(ramp[None, None, :], mne.create_info(["x"], fs, "dbs"), verbose=False)
+    low, high = PROFILES["stage1"]["average_baseline_ms"]
+    first, last = round(low / 1000 * fs) - 1, round(high / 1000 * fs) - 1 #her 1-based inclusive range, from 0 here
+    expected = ramp - ramp.mean() - (np.mean(ramp[first:last + 1]) - ramp.mean())
+    assert np.allclose(average_condition(epochs)[0], expected)
+
+
+def test_stage1_short_epochs_are_the_ones_choose_detrend_treats_as_short():
+    #scores 1.0, 0.4, 0.1: a short epoch compares none and linear only (linear halves it), any other takes quadratic
+    scores = np.array([1.0, 0.4, 0.1])
+    for name in [f"burst_{k}" for k in range(1, 13)] + ["single", "burstprobes_1", "paired_0.45_1"]:
+        short = name in PROFILES["stage1"]["short_epochs"]
+        assert choose_detrend(scores, name) == ("linear" if short else "quadratic"), name
+    assert len(PROFILES["stage1"]["short_epochs"]) == 9
+
+
 def test_stage1_blanking_is_the_default_of_the_function_it_feeds():
     #a profile setting and the function's own default are the same choice written twice, so they have to agree
     assert PROFILES["stage1"]["blank_template"] is inspect.signature(deartifact_segment).parameters["blank"].default
@@ -112,6 +178,8 @@ def test_stage1_measure_settings_are_the_defaults_of_the_functions_they_feed():
     profile = PROFILES["stage1"]
     default = lambda function, name: inspect.signature(function).parameters[name].default
     assert profile["t0_ms"] == default(erna.time_axis_ms, "t0_ms")
+    assert profile["measure_window_ms"] == (default(erna.filtered_erna_window, "t1"),
+                                            default(erna.filtered_erna_window, "t2"))
     assert profile["max_peaks"] == default(erna.erna_measures, "max_peaks")
     assert profile["zscore_pre_ms"] == default(erna.zscore_baselines, "pre")
     assert profile["zscore_post_ms"] == default(erna.zscore_baselines, "post_ms")
@@ -344,6 +412,46 @@ def test_block_without_two_cable_moves_raises(tmp_path):
     path = _fake_block(tmp_path / "b.h5", times=30.0 + np.arange(5) * 0.05)
     with pytest.raises(ValueError, match="cable moves"):
         segment_block(path, 1)
+
+
+@pytest.mark.parametrize("profile", ["stage2", "cortical"])
+def test_segment_block_refuses_a_profile_without_cable_moves(tmp_path, profile):
+    #the map's worst silent failure: a cortical-stimulation file came back as stim2, stim3, stim4. Refused before the
+    #file is read (the path doesn't exist)
+    with pytest.raises(errors.WrongProfile, match=rf"\[E105\].*{profile}.*block_split is None"):
+        segment_block(tmp_path / "not_there.h5", 1, profile=profile)
+
+
+def test_segment_block_reads_pulse_rows_from_the_profile(tmp_path, monkeypatch):
+    #"audited" waits for the pulse audit, "confirmed" can't number the stim table's rows: both stop with a code
+    path = _fake_block(tmp_path / "b.h5")
+    monkeypatch.setitem(PROFILES["stage1"], "pulse_rows", "audited")
+    with pytest.raises(errors.SettingNotChosen, match=r"\[E104\].*audit"):
+        segment_block(path, 1)
+    monkeypatch.setitem(PROFILES["stage1"], "pulse_rows", "confirmed")
+    with pytest.raises(errors.WrongProfile, match=r"\[E105\].*confirmed pulses only"):
+        segment_block(path, 1)
+
+
+def test_segment_block_refuses_a_misspelled_pulse_rows(tmp_path, monkeypatch):
+    monkeypatch.setitem(PROFILES["stage1"], "pulse_rows", "everything")
+    with pytest.raises(errors.UnknownProfile, match=r"\[E103\].*everything"):
+        segment_block(_fake_block(tmp_path / "b.h5"), 1)
+
+
+def test_segment_block_refuses_a_brainvision_file_under_stage1(tmp_path):
+    #the default profile on a markers-only table (count -1): refused, even with two pauses over 3 s in it. Built from a
+    #TDT-shaped table so the pauses are there, then the counts set to -1 as clean_dbs writes them for BrainVision
+    path = _fake_block(tmp_path / "b.h5")
+    with h5py.File(path, "r+") as f:
+        f["stim"]["count"][...] = -1
+    with pytest.raises(errors.WrongProfile, match=r"\[E105\].*no group size \(count\) on 15 of its 15 rows"):
+        segment_block(path, 1)
+
+
+def test_segment_block_refuses_an_unknown_profile(tmp_path):
+    with pytest.raises(errors.UnknownProfile, match=r"\[E103\]"):
+        segment_block(tmp_path / "not_there.h5", 1, profile="motif")
 
 
 def test_block_with_no_pulses_raises(tmp_path):
