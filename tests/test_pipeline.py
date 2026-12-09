@@ -427,7 +427,7 @@ def test_segment_block_refuses_a_profile_without_cable_moves(tmp_path, profile):
 
 
 def test_segment_block_reads_pulse_rows_from_the_profile(tmp_path, monkeypatch):
-    #"audited" waits for the pulse audit, "confirmed" can't number the stim table's rows: both stop with a code
+    #"audited" (the cortical path's audit only), "confirmed" can't number the stim table's rows: both stop with a code
     path = _fake_block(tmp_path / "b.h5")
     monkeypatch.setitem(PROFILES["stage1"], "pulse_rows", "audited")
     with pytest.raises(errors.SettingNotChosen, match=r"\[E104\].*audit"):

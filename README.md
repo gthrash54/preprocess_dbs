@@ -149,8 +149,13 @@ Stage 1 (TDT increment blocks, uh) runs end to end, version 0.2.0 (see `CHANGELO
 
 The ERNA measures, z-scores, coastline and the cohort tables live in analyze_dbs.
 
-Not built yet: stage 2 (BrainVision, externalized leads), MOTIF and the other BrainVision cohorts (refused with a
-code), and crosstalk blocks (not supported; their names are refused today, with no other guard).
+MOTIF and DLPFC cortical-stimulation runs (profile "cortical", PROVISIONAL): the pulse audit checks every unconfirmed
+marker against its artifact and refuses the run (E117) if any marker or artifact is unmatched; each theta-burst
+triplet's third pulse is averaged from -2 to +50 ms around the artifact peak and post-processed without a template.
+Run on all 60 stimulation runs: 52 done, 8 refused by the audit.
+
+Not built yet: stage 2 (BrainVision, externalized leads), the other BrainVision cohorts (refused with a code), and
+crosstalk blocks (not supported; their names are refused today, with no other guard).
 
 ## Which recordings it works on
 

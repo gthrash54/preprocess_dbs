@@ -80,13 +80,16 @@ def _case_row_text(cases_dir, facts: dict) -> str:
         return ""
     rows = {}
     for name, keys in (("blocks.csv", ("subject", "block", "stage")), ("cases.csv", ("subject",)),
-                       ("motif_runs.csv", ("subject", "block"))):
+                       ("motif_runs.csv", ("subject", "block")), ("motif_run_table.csv", ("subject", "block"))):
+        if name == "motif_run_table.csv" and str(facts.get("cohort", "")).lower() not in ("motif", "dlpfc"):
+            continue #read only for cortical-stimulation runs, so other blocks' fingerprints don't depend on it
         path = Path(cases_dir) / name
         if not path.is_file():
             rows[name] = "missing"
             continue
         table = pd.read_csv(path, dtype=str, keep_default_na=False)
-        columns = {"subject": "study_id", "block": "run_id" if name == "motif_runs.csv" else "block", "stage": "stage"}
+        columns = {"subject": "study_id", "block": "run_id" if name.startswith("motif_run") else "block",
+                   "stage": "stage"}
         mask = pd.Series(True, index=table.index)
         for key in keys:
             if columns[key] in table:
@@ -125,7 +128,7 @@ def config_hash(profile: str | None, crop_ms, cases_dir, facts: dict, input_path
     """
     A short fingerprint of everything that decides a block's output: the profile's settings, crop_ms, the pipeline's
     version and commit, the block file version, the clean_dbs version read, the block's rows in blocks.csv, cases.csv
-    and motif_runs.csv, the cleaned file's own fingerprint (input_fingerprint) and check_block's verdict. A block file
+    motif_runs.csv and motif_run_table.csv, the cleaned file's own fingerprint (input_fingerprint) and check_block's verdict. A block file
     stamped with another fingerprint is out of date (is_complete). Not covered: a re-clean that changes only the
     signal samples at the same clean_dbs version (use --force)
     Input: profile (None when none fits), crop_ms, cases_dir (or None), facts: check.recording_facts' dict ({} when
