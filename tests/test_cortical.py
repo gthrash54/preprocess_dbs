@@ -155,3 +155,21 @@ def test_a_lead_with_no_usable_pair_is_refused_by_check_and_run(tmp_path):
     cases = _cases(tmp_path / "cases")
     assert check_block(tmp_path / "run.h5", cases)["code"] == "E302"
     assert run_block(tmp_path / "run.h5", cases, "cortical")["code"] == "E302"
+
+
+def test_a_case_rows_table_reaches_the_block_file(tmp_path):
+    make_cortical_block(tmp_path / "run.h5", n_trains=1, triplets=4)
+    cases = _cases(tmp_path / "cases")
+    from pathlib import Path
+    table = pd.read_csv(Path(__file__).resolve().parents[1] / "examples" / "case_rows.csv", dtype=str,
+                        keep_default_na=False)
+    table.loc[0, ["study_id", "run_id"]] = ["MOTIF1", "run-synthetic"]
+    table.to_csv(cases / "case_rows.csv", index=False)
+    result = run_block(tmp_path / "run.h5", cases, "cortical")
+    assert result["status"] == "done" and result["block"]["lead_model"] == "medtronic_sensight_8"
+    back = read_block(write_block(result, tmp_path / "b.h5"))
+    assert "recording_side=inferred" in back["block"]["case_status"]
+    import json
+    analysis = pytest.importorskip("analyze_dbs.blocks")
+    row = json.loads(analysis.read_block(tmp_path / "b.h5")["block"]["case_row"])
+    assert row["recording_side"] == ["right", "inferred"] and row["notes"].startswith("side from")

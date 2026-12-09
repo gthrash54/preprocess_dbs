@@ -1,0 +1,4 @@
+study_id,run_id,stage,stage_status,site,site_status,stim_contacts,stim_contacts_status,current_ma,current_ma_status,recording_target,recording_target_status,recording_side,recording_side_status,lead_model,lead_model_status,reference,reference_status,notes
+MOTIF900,run-01,postDBS,documented,M1,documented,posterior 5-6,documented,8,documented,STN,documented,right,inferred,medtronic_sensight_8,inferred,left mastoid,documented,side from the stimulated hemisphere (contralateral strip); lead model from the implant log's model number
+MOTIF900,run-02,postDBS,documented,M1,documented,posterior 4-5,documented,6,documented,STN,documented,right,inferred,,not documented,left mastoid,documented,side from the stimulated hemisphere (contralateral strip)
+DLPFC900,run-01,preDBS,documented,DLPFC,documented,anterior 2-3,documented,,not documented,STN,documented,,not documented,,not documented,,not documented,

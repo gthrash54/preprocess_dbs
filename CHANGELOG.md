@@ -6,6 +6,9 @@
   `pulses.label_trains` (triplets and trains), `cortical.run_cortical` through `run_block` and `check_block`. New
   codes E117 (pulse audit failed) and W601 (artifact peak unclear). Block files carry `stim_site`
 - `testing.make_cortical_block`: a made-up triplet recording with a known ERNA and artifact
+- `case_rows`: the case-row format for recordings with no lab sheet (each value documented, inferred or not
+  documented; E118 for a broken table), with a made-up example in `examples/case_rows.csv`. The cortical path reads
+  `case_rows.csv` before `motif_run_table.csv`, and block files carry `case_status`
 
 ## 0.2.0 (stage 1)
 

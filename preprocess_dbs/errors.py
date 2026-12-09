@@ -217,6 +217,14 @@ class FlagTableUnreadable(ErnaError):
     next_step = "re-clean the recording with clean_dbs version 7, which writes every flag table whole"
 
 
+class CaseRowsBroken(ErnaError):
+    """A case-row table for recordings with no lab sheet (case_rows.read_case_rows) breaks its format: a column
+    missing, a status other than documented, inferred or not documented, a value and its status that don't fit, an
+    unknown lead model, a recording listed twice, or an inferred value with no note saying how."""
+    code = "E118"
+    next_step = "fix the rows the message lists (the format is in case_rows.py and examples/case_rows.csv)"
+
+
 class PulseAuditFailed(ErnaError):
     """A profile that may use unconfirmed pulses only after the pulse audit (pulses.stim_audit) found a marker with
     no artifact, a duplicate marker, or an artifact with no marker."""
