@@ -22,7 +22,10 @@ def trim_to_artifact(data,peaks,fs):
       trims each condition on its own peak measured before it was moved, so each is off by its own alignment shift.
       This function doesn't enforce that; the caller passes the right peaks.
     - The rounded peak sits at time 0. Sarah's start, round(peak) counted from 1, is one sample later, so her peak sits
-      about 0.02 ms before time 0.
+      about 0.02 ms before time 0. This moves more than the time axis: every later window (the demean, the drift fit,
+      the median baseline) counts samples from the start, so they all sit one sample earlier than hers, which changes
+      some waveforms by a few percent and can tip a detrend choice across her thresholds. Garrett chose this on
+      2026-12-08 over copying her start.
     Python's round sends exact halves to the even number (MATLAB rounds them away from zero); a refined peak landing
     exactly on .5 is practically impossible, so this is noted, not handled.
 
