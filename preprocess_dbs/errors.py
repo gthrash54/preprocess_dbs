@@ -172,6 +172,36 @@ class BlockNotLaidOut(ErnaError):
                  "and its streams in the cleaned file")
 
 
+class NoProfile(ErnaError):
+    """No profile fits the recording: a cohort or stage no profile covers, a pulse table that contradicts the stage,
+    or a cortical-stimulation run that isn't listed as a stimulation run in motif_runs.csv (check.choose_profile)."""
+    code = "E111"
+    next_step = ("check the file's cohort and stage (info attributes) and, for MOTIF and DLPFC runs, its row in "
+                 "motif_runs.csv. A cohort with no profile needs one written in pipeline.PROFILES first")
+
+
+class NotACleanedFile(ErnaError):
+    """The path isn't a cleaned clean_dbs version 7 file: missing, a raw TDT folder, a BrainVision or .mat file, an
+    HDF5 file without clean_dbs's version, or a cleaned file from another version (check.check_block)."""
+    code = "E112"
+    next_step = "clean the recording with clean_dbs version 7 and pass its .h5 file"
+
+
+class UnusableStream(ErnaError):
+    """A stream the profile reads can't be used as stored: no lfp stream, units other than volts, a sample rate too
+    low for the steps, or lead contacts that aren't lead1 and lead2 (pipeline.check_streams)."""
+    code = "E113"
+    next_step = ("check the stream's attributes and channel groups in the cleaned file; a fix belongs in clean_dbs, "
+                 "not in a rename here")
+
+
+class ProfileNotBuilt(ErnaError):
+    """A profile fits the recording, but its path through the pipeline isn't written yet (check.check_block): stage 2
+    and cortical stimulation today."""
+    code = "E114"
+    next_step = "wait for that profile's units (stage 2; MOTIF units M1 to M6), or run it by hand"
+
+
 #--- pulses and labels (E2xx) ---
 
 class PulseLabelMismatch(ErnaError):

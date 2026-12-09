@@ -1,4 +1,5 @@
 """Puts the stage 1 steps in order for one block, and holds the settings each stage runs with (PROFILES)."""
+import re
 import warnings
 from collections import Counter
 import h5py # reads the cleaned .h5 files from clean_dbs
@@ -1050,6 +1051,154 @@ def _case_rows(cases_dir, study_id: str, block: str, stage: str):
     return row, targets
 
 
+#align.py low-passes at 8 kHz before it looks for the artifact peak: a lead stream sampled at 16 kHz or less can't
+#hold that filter (the cutoff must sit below half the sample rate)
+_ALIGN_LOWPASS_HZ = 8000
+#postprocess.crop_and_demean needs whole samples in its 1 ms windows
+_MIN_FS_HZ = 1000
+
+
+def _text(value) -> str:
+    #h5py hands text attributes back as str or bytes, depending on how they were written
+    return value.decode() if isinstance(value, bytes) else str(value)
+
+
+def _stream_names(g, name: str):
+    #a stream's channel names as to_mne gives them (lead contacts as lead<N>_c<k>) and their groups. Raises
+    #errors.UnusableStream if the stream's name, group and contact lists don't all have one entry per channel
+    from preprocess_dbs.to_mne import standard_name
+    n = g["data"].shape[0]
+    if "channel_names" in g:
+        names = [_text(x) for x in g["channel_names"][:]]
+    else:
+        names = [f"{name}_{k}" for k in (g["channels"][:] if "channels" in g else range(1, n + 1))]
+    groups = [_text(x) for x in g["channel_group"][:]] if "channel_group" in g else [""] * n
+    contacts = [_text(x) for x in g["channel_contact"][:]] if "channel_contact" in g else [""] * n
+    if not len(names) == len(groups) == len(contacts) == n:
+        raise errors.UnusableStream(f"stream {name} has {n} channels but {len(names)} names, {len(groups)} groups and "
+                                    f"{len(contacts)} contacts")
+    return [standard_name(a, grp, c) for a, grp, c in zip(names, groups, contacts)], groups
+
+
+def check_streams(h5_path, profile: str) -> dict:
+    """
+    Checks the streams a profile reads before any signal is loaded, so a stream that can't be used stops with a coded
+    error instead of a bare h5py, scipy or MNE message partway through a block
+    Input:
+    h5_path: a cleaned h5 file from clean_dbs
+    profile: the PROFILES entry the recording runs under. Only the stream types in its stream_types are checked and
+        returned (stage 2 reads no EMG, so a broken EMG stream doesn't stop it)
+    Returns: {stream name: type} for the streams the profile reads, e.g. {"ecos": "lfp", "emgg": "emg"}
+    Raises errors.UnusableStream (E113) when:
+        - the file has no /streams group or no lfp stream (block_streams' KeyError and ValueError)
+        - a stream's units aren't "V": every threshold in the steps is in volts
+        - a stream's sample rate is missing or not finite, an lfp stream is sampled below 1 kHz (the post-processing
+          windows), or at 16 kHz or less under a profile that aligns its artifacts (refractory_template: align.py's
+          8 kHz low-pass needs more than 16 kHz)
+        - a stream's channel names, groups and contacts don't line up one per channel
+        - a lead contact's group isn't lead1 or lead2 (lead_left, lead_right ...): to_mne names contacts from the
+          group's first word, so lead_left_c3 and lead_right_c3 would both become lead_c3. Fixed in clean_dbs, not
+          renamed here
+        - two channels of a stream would get the same name (MNE can't hold them)
+    FileNotFoundError comes through from block_streams
+    """
+    try:
+        streams = block_streams(h5_path)
+    except (KeyError, ValueError) as error:
+        raise errors.UnusableStream(str(error).strip("'\"")) from error
+    wanted = setting(profile, "stream_types")
+    streams = {name: kind for name, kind in streams.items() if kind in wanted}
+    aligns = setting(profile, "artifact") == "refractory_template"
+    with h5py.File(h5_path, "r") as f:
+        for name, kind in streams.items():
+            g = f["streams"][name]
+            units = _text(g.attrs.get("units", ""))
+            if units != "V":
+                raise errors.UnusableStream(f"stream {name} is stored in {units or 'no units'!r}, not volts (V)")
+            fs = float(g.attrs.get("fs", np.nan))
+            if not np.isfinite(fs) or fs <= 0:
+                raise errors.UnusableStream(f"stream {name} has no usable sample rate ({fs})")
+            if kind == "lfp" and fs < _MIN_FS_HZ:
+                raise errors.UnusableStream(f"stream {name} is sampled at {fs} Hz, under {_MIN_FS_HZ} Hz")
+            if kind == "lfp" and aligns and not fs > 2 * _ALIGN_LOWPASS_HZ:
+                raise errors.UnusableStream(f"stream {name} is sampled at {fs} Hz: the {profile} profile aligns its "
+                                            f"artifacts after an {_ALIGN_LOWPASS_HZ} Hz low-pass, which needs more "
+                                            f"than {2 * _ALIGN_LOWPASS_HZ} Hz")
+            standard, groups = _stream_names(g, name)
+            odd = sorted({grp for grp in groups if grp.startswith("lead") and not re.fullmatch(r"lead[12](_.+)?", grp)})
+            if odd:
+                raise errors.UnusableStream(f"stream {name} has lead contacts in group(s) {odd}: the steps know "
+                                            "lead1 and lead2 only")
+            repeated = sorted({x for x in standard if standard.count(x) > 1})
+            if repeated:
+                raise errors.UnusableStream(f"stream {name} would hold {repeated} more than once")
+    return streams
+
+
+def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
+    """
+    The checks of a stage 1 increment block that need no signal, shared by check_block and run_block: the file's stage
+    against the profile, the block name, the case tables, the streams, and segment_block's layout
+    Input: as run_block; block is a dict filled in as the facts are read (study_id, block, stage, depth, increment,
+        stim_lead), so a refusal still reports what was found
+    Returns: (the parsed block name, the block's case row, the targets table, segment_block's layout)
+    Raises the coded errors run_block lists (E105 to E113), FileNotFoundError for a missing case table
+    """
+    #the same questions check_block asks first: a cleaned file, and the profile its cohort, stage and pulses choose
+    from preprocess_dbs.check import file_kind, recording_facts, choose_profile, read_motif_runs, KIND_REASONS
+    kind = file_kind(h5_path)
+    if kind != "cleaned":
+        raise errors.NotACleanedFile(f"{Path(h5_path).name}: {KIND_REASONS[kind]}")
+    facts = recording_facts(h5_path)
+    study_id, block_name, stage = facts["subject"], facts["block"], facts["stage"]
+    block.update(study_id=study_id, block=block_name, stage=stage)
+    chosen = choose_profile(facts, read_motif_runs(cases_dir))
+    if chosen != profile:
+        raise errors.WrongProfile(f"the file fits the {chosen!r} profile, and the block was asked to run as {profile!r}")
+    name = parse_block_name(block_name)
+    if name is None or name["dnu"]:
+        raise errors.NotAnIncrementRun(f"{block_name} " + ("isn't an increment run" if name is None
+                                                           else "carries a do-not-use mark"))
+    block.update(depth=name["depth_label"], increment=name["increment"])
+    if cases_dir is None:
+        raise errors.NotInCaseTable("no case-table folder was given, so the block's row can't be read",
+                                    next_step="pass the folder holding blocks.csv and cases.csv (or set ERNA_CASES)")
+    row, targets = _case_rows(cases_dir, study_id, block_name, stage)
+    if row["status"] != "match":
+        raise errors.CaseNotSettled(f"{study_id} {block_name}: case-table status {row['status'] or 'blank'!r}")
+    if row["stim_contacts"] != "2-3-4":
+        raise errors.StimContactsNotHandled(f"{study_id} {block_name}: stim contacts "
+                                            f"{row['stim_contacts'] or 'blank'!r} in the block table")
+    check_streams(h5_path, profile)
+    try:
+        layout = segment_block(h5_path, int(row["leads_in_place"]), profile)
+    except errors.ErnaError:
+        raise
+    except ValueError as error: #the block's own data: too few cable moves, no pulse table ...
+        raise errors.BlockNotLaidOut(str(error)) from error
+    block["stim_lead"] = f"lead{layout['stim_lead']}"
+    #run_block loads one lfp stream for the leads: it must hold every contact of the leads in place, and every
+    #segment's window must lie inside it. A rig with the leads on separate streams (the switching headstage of
+    #uh3002 and uh3003) waits for its overrides (unit U8)
+    lfp = [n for n, k in layout["streams"].items() if k == "lfp"]
+    if len(lfp) != 1:
+        raise errors.UnusableStream(f"{block_name} has {len(lfp)} lfp streams ({lfp}); stage 1 reads one stream "
+                                    "holding both leads", next_step="a switching-headstage block waits for unit U8")
+    with h5py.File(h5_path, "r") as f:
+        g = f["streams"][lfp[0]]
+        standard, _ = _stream_names(g, lfp[0])
+        start, fs, n = float(g.attrs.get("start_time", 0.0)), float(g.attrs["fs"]), g["data"].shape[1]
+    missing = [f"{lead}_c{k}" for lead in layout["leads"] for k in range(1, 9) if f"{lead}_c{k}" not in standard]
+    if missing:
+        raise errors.UnusableStream(f"stream {lfp[0]} lacks lead contacts {missing}")
+    end = start + n / fs
+    for seg_name, segment in layout["segments"].items():
+        if segment["t1"] < start or segment["t2"] > end:
+            raise errors.BlockNotLaidOut(f"{seg_name}'s window {segment['t1']:.3f}-{segment['t2']:.3f} s runs outside "
+                                         f"stream {lfp[0]} ({start:.3f}-{end:.3f} s)")
+    return name, row, targets, layout
+
+
 def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None = None) -> dict:
     """
     One stage 1 increment block from its cleaned file to ERNA measures, in memory: Sarah's preprocess, parse,
@@ -1063,9 +1212,12 @@ def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None
         - a block name that isn't an increment run, or carries a do-not-use mark (E109)
         - a block segment_block can't lay out from its own data, e.g. fewer than 2 cable moves (E110)
         - a segment with no single-pulse average (E502), or a lead with no usable pair (E302)
-        - a file whose stage isn't the profile's (E105)
+        - a path that isn't a cleaned clean_dbs version 7 file, missing included (E112)
+        - a file no profile fits (E111), or that fits another profile than the one asked for (E105)
+        - a stream that can't be used as stored: not in volts, too low a sample rate, odd lead groups, a lead stream
+          missing contacts of a lead in place, more than one lead stream (E113)
         - any other coded error on the way (ErnaError: a wrong profile, no pulse labels, too few cable moves ...)
-    Anything else (a missing file, a bug) raises.
+    Anything else (a missing case table, a bug) raises.
 
     Input:
     h5_path: a cleaned stage 1 file from clean_dbs (version 7), e.g. .../uh3021/stage1/increment1_depth1.h5. Its info
@@ -1107,31 +1259,8 @@ def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None
                           "(pip install -e path/to/analyze_dbs)") from error
     out = {"status": "refused", "code": None, "reason": "", "block": {}, "segments": {}, "measures": pd.DataFrame()}
     try:
-        with h5py.File(h5_path, "r") as f:
-            info = dict(f["info"].attrs)
-        study_id, block_name, stage = str(info["subject"]), str(info["block"]), str(info["stage"])
-        out["block"] = {"study_id": study_id, "block": block_name, "stage": stage}
-        if stage != profile:
-            raise errors.WrongProfile(f"the file says {stage!r}, and run_block was asked for the {profile!r} profile")
-        name = parse_block_name(block_name)
-        if name is None or name["dnu"]:
-            raise errors.NotAnIncrementRun(f"{block_name} " + ("isn't an increment run" if name is None
-                                                               else "carries a do-not-use mark"))
-        out["block"].update(depth=name["depth_label"], increment=name["increment"])
-        row, targets = _case_rows(cases_dir, study_id, block_name, stage)
-        if row["status"] != "match":
-            raise errors.CaseNotSettled(f"{study_id} {block_name}: case-table status {row['status'] or 'blank'!r}")
-        if row["stim_contacts"] != "2-3-4":
-            raise errors.StimContactsNotHandled(f"{study_id} {block_name}: stim contacts "
-                                                f"{row['stim_contacts'] or 'blank'!r} in the block table")
-        try:
-            layout = segment_block(h5_path, int(row["leads_in_place"]), profile)
-        except errors.ErnaError:
-            raise
-        except ValueError as error: #the block's own data: too few cable moves, no pulse table, no lfp stream ...
-            raise errors.BlockNotLaidOut(str(error)) from error
-        stim_lead = f"lead{layout['stim_lead']}"
-        out["block"]["stim_lead"] = stim_lead
+        name, row, targets, layout = _stage1_front(h5_path, cases_dir, profile, out["block"])
+        study_id, block_name, stim_lead = out["block"]["study_id"], out["block"]["block"], out["block"]["stim_lead"]
         times, labels = block_labels(h5_path, profile)
         lfp = [s for s, kind in layout["streams"].items() if kind == "lfp"]
         emg_streams = [s for s, kind in layout["streams"].items() if kind == "emg"]

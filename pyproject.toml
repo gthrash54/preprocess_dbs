@@ -10,6 +10,9 @@ description = "Walker lab toolbox for preprocessing cleaned intraoperative DBS r
 requires-python = ">=3.10"
 dependencies = ["numpy", "scipy", "h5py", "pandas", "mne", "pyyaml"]
 
+[project.scripts]
+erna = "preprocess_dbs.cli:main" #the erna command (erna check <file>)
+
 [project.optional-dependencies]
 dev = ["pytest"] #only needed to run the tests
 
