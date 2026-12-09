@@ -8,6 +8,7 @@ from preprocess_dbs.align import shift_signal
 from preprocess_dbs import deartifact
 import mne
 import pytest
+from preprocess_dbs import errors
 FS = 48828.125
 
 
@@ -240,9 +241,9 @@ def test_deartifact_segment_cleans_every_condition():
 
 def test_deartifact_segment_needs_exactly_one_refractory_pair():
     #no pair under 0.4 ms isi: nothing to build a template from. Two of them: unclear which to use. Both stop with an error
-    with pytest.raises(ValueError, match="refractory"):
+    with pytest.raises(errors.RefractoryPairCount, match="refractory"):
         deartifact_segment(_fake_averages(("single", "burst_1", "paired_0.96_1")), FS)
-    with pytest.raises(ValueError, match="refractory"):
+    with pytest.raises(errors.RefractoryPairCount, match="refractory"):
         deartifact_segment(_fake_averages(("single", "paired_0.25_1", "paired_0.45_1")), FS)
 
 

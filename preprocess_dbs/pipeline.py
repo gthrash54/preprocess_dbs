@@ -1,5 +1,4 @@
 """Puts the stage 1 steps in order for one block, and holds the settings each stage runs with (PROFILES)."""
-import warnings # prints a warning without stopping the program
 import h5py # reads the cleaned .h5 files from clean_dbs
 import mne
 import numpy as np
@@ -16,6 +15,7 @@ from preprocess_dbs.rereference import common_average
 from preprocess_dbs.rereference import ecog_rereference
 from preprocess_dbs.rereference import ecog_common_average
 from preprocess_dbs.emg import downsample_emg
+from preprocess_dbs import errors
 
 
 #PROFILES holds the settings each stage runs with. A profile is a dict, and a step reads its setting by name, e.g.
@@ -304,7 +304,7 @@ def _ecog_or_none(make, raw: mne.io.BaseRaw, what: str) -> mne.io.BaseRaw | None
         #passes the same error on unchanged
         if not str(error).startswith(_NO_USABLE_ECOG):
             raise
-        warnings.warn(f"no {what} for this segment: {error}")
+        errors.warn(errors.NoUsableEcog, f"no {what} for this segment: {error}")
         return None
 
 
@@ -313,7 +313,7 @@ def _usable_emg(emg: mne.io.BaseRaw) -> mne.io.BaseRaw | None:
     #output, with a warning, as for ECoG: the ERNA measures don't use EMG
     usable = [name for name in emg.ch_names if name not in emg.info["bads"]]
     if not usable:
-        warnings.warn(f"no usable EMG for this segment: every channel is do-not-use ({emg.ch_names})")
+        errors.warn(errors.NoUsableEmg, f"no usable EMG for this segment: every channel is do-not-use ({emg.ch_names})")
         return None
     return emg.copy().pick(usable)
 
@@ -342,11 +342,11 @@ def preprocess_segment(raw: mne.io.BaseRaw, segment: dict | None, leads: list[st
         "ecog_commonavg": ecog_<strip><k>-avg per usable contact, averaged within its strip, or None
         "emg": the usable EMG channels (do-not-use ones removed, as hers does at preprocess.m:181-192), not rereferenced,
             resampled to 12.5 kHz when recorded above 15 kHz (downsample_emg), or None
-        The ECoG entries are None, with a warning, when no ECoG pair or strip is usable (a strip not placed, a rig
-        without ECoG). The EMG entry is None, with a warning, when every EMG channel is do-not-use. Neither is used for
+        The ECoG entries are None, with warning W301, when no ECoG pair or strip is usable (a strip not placed, a rig
+        without ECoG). The EMG entry is None, with warning W302, when every EMG channel is do-not-use. Neither is used for
         the ERNA measures, so the DBS outputs still come back
-    Raises ValueError if raw holds lead contacts of a lead not in leads (they would pass through unreferenced), if a
-        lead has no usable pair, or (from the functions it calls) if the segment's stim contact isn't in raw or a lead
+    Raises errors.LeadNotInLeads (E301) if raw holds lead contacts of a lead not in leads (they would pass through
+        unreferenced), errors.NoUsablePair (E302) if a lead has no usable pair, or ValueError (from the functions it calls) if the segment's stim contact isn't in raw or a lead
         has fewer than 2 usable contacts. These stop the block, because the ERNA measures need the DBS outputs
     Differences from Sarah's code:
         - the stim contact is found by name, not by row position (see mark_bad_stim_contact)
@@ -369,8 +369,7 @@ def preprocess_segment(raw: mne.io.BaseRaw, segment: dict | None, leads: list[st
     others = {name.split("_")[0] for name, kind in zip(raw.ch_names, raw.get_channel_types())
               if kind == "dbs" and not name.startswith(tuple(f"{lead}_c" for lead in leads))}
     if others:
-        raise ValueError(f"raw holds contacts of {sorted(others)}, which isn't in leads={leads}. Remove a lead that isn't "
-                         "in place with drop_absent_lead, or add it to leads")
+        raise errors.LeadNotInLeads(f"raw holds contacts of {sorted(others)}, which isn't in leads={leads}")
 
     #1 the stim contact is unplugged from the amplifier while it stimulates, so it reads nearly flat. Marking it bad keeps
     #it out of every pair, ring and average below. "is not None" is the way to test for None (rest has no stim contact)
@@ -386,7 +385,8 @@ def preprocess_segment(raw: mne.io.BaseRaw, segment: dict | None, leads: list[st
     #make no pair of the 21), so check each lead
     for lead in leads:
         if not any(name.startswith(f"{lead}_c") for name in dbs_bipolar.ch_names):
-            raise ValueError(f"{lead} has no usable bipolar pair: too many of its contacts are do-not-use or stimulated")
+            raise errors.NoUsablePair(f"{lead} has no usable bipolar pair: too many of its contacts are do-not-use "
+                                      "or stimulated")
     #common_average does one lead at a time. With two leads, add_channels puts the second lead's channels after the
     #first's (it changes averages[0] in place and also returns it)
     averages = [common_average(raw, lead) for lead in leads]

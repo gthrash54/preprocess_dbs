@@ -2,6 +2,7 @@ import numpy as np
 from preprocess_dbs.align import align_signals
 from preprocess_dbs.align import shift_signal
 import mne
+from preprocess_dbs import errors
 
 
 def raw_template(single, pp1, gap_s, fs):
@@ -194,7 +195,7 @@ def deartifact_segment(averages, fs, blank=True):
         second pulse
     peaks: {condition: array}, each channel's artifact peak position in Sarah's window (samples from the window start,
         counted from 0; Sarah's artifact_peak_frame counts from 1). Postprocess uses these to trim
-    Raises ValueError if there isn't exactly one refractory pair.
+    Raises errors.RefractoryPairCount (E501) if there isn't exactly one refractory pair.
     """
     # find the refractory pair
     refractory_pair = []
@@ -204,7 +205,7 @@ def deartifact_segment(averages, fs, blank=True):
             if gap - 0.1 < 0.4: #sarah's isi used gap-0.1 as the isi, refractory if <0.4ms
                 refractory_pair.append(name) #keep its name
     if len(refractory_pair) != 1: # need exactly one to build the template
-        raise ValueError(f"needs exactly one refractory pair (isi<0.4), found {refractory_pair}")
+        raise errors.RefractoryPairCount(f"needs exactly one refractory pair (isi<0.4), found {refractory_pair}")
     # build the template from the refractory pair
     template_name = refractory_pair[0]
     template_gap_s = (float(template_name.split("_")[1])/1000) #template gap in seconds 

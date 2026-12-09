@@ -1,4 +1,5 @@
 import warnings
+from preprocess_dbs import errors
 import numpy as np
 import mne
 from preprocess_dbs.pulses import _pair_position
@@ -167,12 +168,13 @@ def label_pulses(raw, labels, event="stim"):
         confirmed_only): the count check catches a different number of pulses, not the same number shifted
     event: which annotations are the pulses (default "stim"); any other annotations are kept as they are
     Returns: a copy of raw whose pulses are named by condition ("single", "burst_3", ...), at the same times
+    Raises errors.PulseLabelMismatch (E201) if the count of pulses and labels differ
     """
     raw = raw.copy()
     is_pulse = np.asarray(raw.annotations.description) == event #only the pulses get relabelled
     if is_pulse.sum() != len(labels):
-        raise ValueError(f"The number of {event} annotations ({is_pulse.sum()}) does not match the number of labels "
-                         f"({len(labels)}). The labels could land on the wrong pulses")
+        raise errors.PulseLabelMismatch(f"the number of {event} annotations ({is_pulse.sum()}) does not match the "
+                                        f"number of labels ({len(labels)}), so the labels could land on the wrong pulses")
     keep = np.asarray(labels) != ""
     labels = np.asarray(labels)[keep]
     onsets = np.asarray(raw.annotations.onset)[is_pulse][keep]

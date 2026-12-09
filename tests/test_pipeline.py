@@ -4,6 +4,7 @@ import h5py
 import mne
 import numpy as np
 import pytest
+from preprocess_dbs import errors
 from preprocess_dbs.deartifact import deartifact_segment
 from preprocess_dbs.pipeline import (PROFILES, PROVISIONAL, BUILT_IN, impedance_times, block_streams, drop_absent_lead,
                                      segment_block, preprocess_segment)
@@ -539,7 +540,7 @@ def test_preprocess_segment_emg_resampled_then_detrended():
 
 
 def test_preprocess_segment_all_emg_bad_gives_no_emg():
-    with pytest.warns(UserWarning, match="no usable EMG"):
+    with pytest.warns(errors.NoUsableEmg, match="no usable EMG"):
         out = preprocess_segment(_segment_raw(), STIM2, ["lead1"], emg=_emg_raw(bads=("emgg_1", "emgg_2", "emgg_3")))
     assert out["emg"] is None
 
@@ -547,13 +548,13 @@ def test_preprocess_segment_all_emg_bad_gives_no_emg():
 def test_preprocess_segment_without_usable_ecog_keeps_the_dbs_outputs():
     #every ECoG contact do-not-use (strip not placed): ECoG outputs are None with a warning, DBS outputs still come back
     bads = [f"ecog_{s}{k}" for s in "ap" for k in range(1, 7)]
-    with pytest.warns(UserWarning, match="no ECoG bipolar"):
+    with pytest.warns(errors.NoUsableEcog, match="no ECoG bipolar"):
         out = preprocess_segment(_segment_raw(bads=bads), STIM2, ["lead1"])
     assert out["ecog_bipolar"] is None
     assert out["ecog_commonavg"] is None
     assert len(out["dbs_bipolar"].ch_names) == 14
     #a rig with no ECoG at all is the same
-    with pytest.warns(UserWarning, match="no ECoG common average"):
+    with pytest.warns(errors.NoUsableEcog, match="no ECoG common average"):
         out = preprocess_segment(_segment_raw(ecog=False, bads=()), STIM2, ["lead1"])
     assert out["ecog_bipolar"] is None and out["ecog_commonavg"] is None
 
@@ -589,7 +590,7 @@ def test_uh3021_stim2_preprocess_segment(p1_h5):
 def test_preprocess_segment_refuses_a_lead_left_out_of_leads():
     #lead 2's contacts are in raw but not in leads: they would come out as single, unreferenced channels
     raw = _segment_raw(leads=("lead1", "lead2"))
-    with pytest.raises(ValueError, match="lead2"):
+    with pytest.raises(errors.LeadNotInLeads, match="lead2"):
         preprocess_segment(raw, STIM2, ["lead1"])
 
 
@@ -597,7 +598,7 @@ def test_preprocess_segment_refuses_a_lead_with_no_pair():
     #lead 2 keeps only c4 and c5: two contacts make a common average, but none of the 21 pairs. Lead 1 has its pairs, so
     #the pair step alone wouldn't notice that lead 2 has none
     bads = ["ecog_a4"] + [f"lead2_c{k}" for k in (1, 2, 3, 6, 7, 8)]
-    with pytest.raises(ValueError, match="lead2 has no usable bipolar pair"):
+    with pytest.raises(errors.NoUsablePair, match="lead2 has no usable bipolar pair"):
         preprocess_segment(_segment_raw(leads=("lead1", "lead2"), bads=bads), STIM2, ["lead1", "lead2"])
 
 

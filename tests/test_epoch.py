@@ -2,6 +2,7 @@ import h5py
 import warnings
 import numpy as np
 import pytest
+from preprocess_dbs import errors
 import mne
 
 
@@ -157,7 +158,7 @@ def test_label_pulses_keeps_other_annotations():
 
 def test_label_pulses_count_must_match():
     from preprocess_dbs.epoch import label_pulses
-    with pytest.raises(ValueError, match=r"\(3\) does not match the number of labels \(2\)"):
+    with pytest.raises(errors.PulseLabelMismatch, match=r"\(3\) does not match the number of labels \(2\)"):
         label_pulses(_three_pulses(extra=True), ["single", "single"]) #3 stim pulses (the extra marker isn't counted)
 
 
