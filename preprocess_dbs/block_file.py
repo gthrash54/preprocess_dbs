@@ -61,7 +61,35 @@ def _texts(values):
     return np.array([str(v) for v in values], dtype=object)
 
 
+def _checkout_version(pyproject: Path):
+    #the version in a checkout's pyproject.toml when its [project] name is preprocess_dbs, else None. tomllib where it
+    #exists (3.11+); on 3.10 a regex on the first version line under [project]
+    try:
+        text = pyproject.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    try:
+        import tomllib
+    except ImportError:
+        import re
+        project = re.search(r"^[ \t]*\[project\][ \t]*(?:#[^\n]*)?$(.*?)(?=^[ \t]*\[|\Z)", text, re.M | re.S)
+        if not project or not re.search(r"^\s*name\s*=\s*[\"']preprocess_dbs[\"']", project.group(1), re.M):
+            return None
+        found = re.search(r"^\s*version\s*=\s*[\"']([^\"']+)[\"']", project.group(1), re.M)
+        return found.group(1) if found else None
+    try:
+        project = tomllib.loads(text).get("project", {})
+    except tomllib.TOMLDecodeError:
+        return None
+    return str(project["version"]) if project.get("name") == "preprocess_dbs" and "version" in project else None
+
+
 def _pipeline_version() -> str:
+    #the checkout's pyproject.toml first (the lab machines run the checkout, and an old install's metadata could
+    #otherwise mask a bump), then the installed version, then "unknown"
+    found = _checkout_version(Path(__file__).resolve().parents[1] / "pyproject.toml")
+    if found:
+        return found
     try:
         return metadata.version("preprocess_dbs")
     except metadata.PackageNotFoundError:
