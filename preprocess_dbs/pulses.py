@@ -330,3 +330,189 @@ def label_by_timing(times, clock_times=None, gap_times=(), amplitudes=None, max_
         if unknown:
             warnings.warn(f"{unknown} labeled pulses have no amplitude, so they could be sham trials labeled as real ones")
     return labels
+
+
+def artifact_envelope(data, dnu=None):
+    """
+    How sharp each moment of a recording is, in units of each channel's own noise: for every channel, the absolute
+    step from one sample to the next divided by that channel's median absolute step, then the largest over channels.
+    A stim artifact is a jump of many noise steps on most channels at once; the noise sits near 1
+    Input:
+    data: channels x samples, one stream (volts or any unit: each channel is scaled by its own noise); an array or an
+        h5py dataset
+    dnu: optional do-not-use flags, one per channel; flagged channels are left out
+    Returns: the envelope (float32), one value per step (samples - 1 long), and the number of channels used. Flat
+        channels (median step 0) and channels with no known step are left out. A step touching a missing sample counts
+        as 0, so one gap doesn't remove the channel. All zeros when no channel is usable
+    """
+    if not hasattr(data, "ndim"): #an h5py dataset stays on disk and is read one channel at a time
+        data = np.asarray(data)
+    if data.ndim != 2:
+        raise ValueError(f"data has to be channels x samples, not shape {data.shape}")
+    envelope = np.zeros(max(data.shape[1] - 1, 0), dtype=np.float32) #float32: an hour at 50 kHz is 0.7 GB
+    used = 0
+    for c in range(data.shape[0]):
+        if dnu is not None and dnu[c]:
+            continue
+        steps = np.abs(np.diff(np.asarray(data[c], dtype=np.float64)))
+        known = np.isfinite(steps)
+        if not known.any():
+            continue
+        noise = np.median(steps[known])
+        if noise <= 0:
+            continue
+        steps[~known] = 0.0
+        np.maximum(envelope, (steps / noise).astype(np.float32), out=envelope)
+        used += 1
+    return envelope, used
+
+
+def audit_markers(envelope, fs, marker_times, window_ms=(-0.1, 1.0), min_size=0.2, min_noise=20.0,
+                  min_noise_no_markers=100.0, merge_ms=1.0):
+    """
+    Checks a pulse table against the recording: does every marker have an artifact, and is there an artifact with no
+    marker. The core of stim_audit, on an envelope from artifact_envelope
+    Input:
+    envelope: artifact_envelope's output; step k is the jump from sample k to sample k + 1
+    fs: sample rate in Hz
+    marker_times: the pulse table's times in seconds on the recording's own axis (the stim table's "time")
+    window_ms: where a marker's artifact may sit, from window_ms[0] to window_ms[1] ms after the marker (the
+        artifact starts about 0.06 ms after a BrainVision marker and is over by 0.3 ms)
+    min_size: an artifact is at least this fraction of the typical marked artifact (the median of the largest step
+        near each marker)
+    min_noise: and at least this many noise steps, whatever the markers say. Below the weakest typical artifact in
+        the MOTIF and DLPFC files (about 44 noise steps, 2 mA), above most of their noise
+    min_noise_no_markers: the threshold when there are no markers, so nothing to measure an artifact against. Higher,
+        because the rest files hold bursts of 20 to 50 noise steps a few ms apart (movement, EMG) that are not stim.
+        It can miss unmarked stimulation as weak as the 2 mA files'
+    merge_ms: steps above the threshold closer than this belong to one artifact
+    Limits: one artifact can answer two markers whose windows overlap (a TDT pair 0.45 ms apart has two artifacts
+    that merge into one; telling them apart needs the protocol). Markers on the same sample are duplicates and fail
+    the audit. An extra transient within merge_ms of a marked artifact joins it and isn't reported. The threshold is
+    one per file, so in a file whose artifacts vary a lot a pulse under min_size of the typical one reads as missing
+    (marked) or isn't reported (unmarked). A transient on one channel counts
+    Returns: a dict
+        markers: how many markers
+        missing: positions (in marker_times) of the markers with no artifact in their window, markers outside the
+            recording included
+        duplicates: positions of markers on the same sample as an earlier marker
+        unmarked_s: start time (s) of each artifact with no marker in its window, unmarked_size its size as a
+            fraction of the typical marked artifact (NaN when there are no markers), unmarked_noise its size in noise
+            steps
+        typical: the typical marked artifact in noise steps (NaN with no markers), threshold: the size used
+        lag_ms: median time from marker to the artifact's first step above the threshold (NaN when none)
+        passes: True when every marker has an artifact, no marker is a duplicate and no artifact lacks a marker
+    """
+    envelope = np.asarray(envelope)
+    marker_times = np.asarray(marker_times, dtype=np.float64)
+    if not np.isfinite(envelope).all():
+        raise ValueError("the envelope has missing values (artifact_envelope never makes them)")
+    if not (np.isfinite(fs) and fs > 0):
+        raise ValueError(f"fs has to be a positive number, not {fs}")
+    if window_ms[0] >= window_ms[1]:
+        raise ValueError(f"window_ms has to run forwards, not {window_ms}")
+    if not np.isfinite(marker_times).all():
+        raise ValueError("marker times have to be known")
+    n = len(envelope)
+    lo = int(np.floor(window_ms[0] * fs / 1000))
+    hi = int(np.ceil(window_ms[1] * fs / 1000))
+    centres = np.round(marker_times * fs).astype(np.int64)
+    inside = (centres >= 0) & (centres <= n) #a marker on a sample of the recording (n steps = n + 1 samples)
+    starts = np.where(inside, np.clip(centres + lo, 0, n), 0)
+    stops = np.where(inside, np.clip(centres + hi + 1, 0, n), 0)
+    peaks = np.array([float(envelope[a:b].max()) if b > a else 0.0 for a, b in zip(starts, stops)])
+    order = np.argsort(centres, kind="stable")
+    duplicates = np.sort(order[1:][np.diff(centres[order]) == 0])
+    typical = float(np.median(peaks[inside])) if inside.any() else np.nan
+    threshold = max(min_noise, min_size * typical) if np.isfinite(typical) else float(min_noise_no_markers)
+    has = peaks >= threshold
+    lags = []
+    for a, b, centre, ok in zip(starts, stops, centres, has):
+        if ok:
+            first = a + int(np.flatnonzero(envelope[a:b] >= threshold)[0])
+            lags.append((first - centre) * 1000 / fs)
+    #every run of steps above the threshold, runs closer than merge_ms joined into one artifact
+    above = np.flatnonzero(envelope >= threshold)
+    gap = max(int(round(merge_ms * fs / 1000)), 1)
+    if len(above):
+        first_of_run = np.r_[True, np.diff(above) > gap]
+        run_start = above[first_of_run]
+        run_id = np.cumsum(first_of_run) - 1
+        run_peak = np.zeros(len(run_start))
+        np.maximum.at(run_peak, run_id, envelope[above])
+    else:
+        run_start, run_id, run_peak = above, above, np.zeros(0)
+    #an artifact is marked when any of its steps falls in some marker's window
+    in_window = np.zeros(n + 1, dtype=np.int32)
+    np.add.at(in_window, starts, 1)
+    np.add.at(in_window, stops, -1)
+    covered = np.cumsum(in_window)[:n] > 0
+    marked = np.zeros(len(run_start), dtype=bool)
+    if len(above):
+        np.logical_or.at(marked, run_id, covered[above])
+    unmarked = ~marked
+    return {"markers": len(marker_times), "missing": np.flatnonzero(~has), "duplicates": duplicates,
+            "unmarked_s": run_start[unmarked] / fs,
+            "unmarked_size": run_peak[unmarked] / typical if np.isfinite(typical) and typical > 0
+            else np.full(unmarked.sum(), np.nan),
+            "unmarked_noise": run_peak[unmarked],
+            "typical": typical, "threshold": threshold,
+            "lag_ms": float(np.median(lags)) if lags else np.nan,
+            "passes": bool(has.all() and not len(duplicates) and not unmarked.any())}
+
+
+def stim_audit(h5_path, stream_type="lfp", **settings):
+    """
+    Checks a cleaned file's pulse table against its signals: does every marker have a stim artifact, and is there a
+    stim artifact with no marker. BrainVision files mark each pulse with a marker that clean_dbs can confirm only
+    when a stimulator file lines up, so most cortical-stimulation (MOTIF, DLPFC) pulses are unconfirmed. A profile may
+    use unconfirmed pulses only when this audit passes
+    Input:
+    h5_path: a cleaned file (clean_dbs v7)
+    stream_type: which streams to look in (streams whose "type" attribute is this; "lfp" = the lead and ECoG). They
+        must share one time axis (rate, start_time and length), or the audit refuses (ValueError)
+    settings: passed to audit_markers (window_ms, min_size, min_noise, min_noise_no_markers, merge_ms)
+    Returns: audit_markers' dict plus "channels" (how many channels the envelope used) and "fs". Every pulse table row
+        counts, confirmed or not
+    Run on real data (2026-12-09, the 93 MOTIF and DLPFC files and uh3021 increment1 depth1):
+    - 58 of the 76 files with markers pass; the artifact's first big step comes 0.00 to 0.06 ms after the marker
+      (median 0.04), at 50 and 10 kHz. uh3021 (TDT): every marker has its artifact, 0.66 ms after it; 4 unmarked
+      transients (two before the first pulse)
+    - The 18 that fail: a weaker unmarked transient 160 ms after the last pulse of most blocks (where the next triplet
+      would start) in 9 files; in two of those (DLPFC), also two unmarked transients 231.6 ms apart inside most
+      blocks; 44 markers with no artifact in one file; an unmarked block in one 10 kHz file; in one 4 mA file a run
+      of unmarked transients mostly about 16.6 ms apart, before the marked block; single strays in 5; events near
+      the floor in the two weakest (2 mA) files. Table: Claude-workspace run/reports/m1_audit_all.csv
+    - 16 of the 17 files with no markers pass; one holds 9 irregular transients
+    """
+    if not Path(h5_path).is_file():
+        raise FileNotFoundError(f"no cleaned file at {h5_path}")
+    with h5py.File(h5_path, "r") as f:
+        if "stim" not in f:
+            raise KeyError(f"{Path(h5_path).name} has no stim table (cleaned with an old clean_dbs version?)")
+        markers = f["stim"]["time"][:]
+        envelope, used, layout = None, 0, set()
+        for name in f["streams"]:
+            g = f["streams"][name]
+            if g.attrs.get("type") != stream_type:
+                continue
+            #every stream checked must share one time axis: the same rate, start and length (the lead and ECoG of a
+            #BrainVision file do). Otherwise an artifact could shift in or out of a window, or a stream's tail go unread
+            layout.add((float(g.attrs["fs"]), float(g.attrs.get("start_time", 0.0)), g["data"].shape[1]))
+            if len(layout) > 1:
+                raise ValueError(f"the {stream_type} streams in {Path(h5_path).name} don't share one time axis "
+                                 f"(rate, start, samples: {sorted(layout)}); audit them one at a time")
+            dnu = g["channel_dnu"][:] if "channel_dnu" in g else None
+            part, n_used = artifact_envelope(g["data"], dnu)
+            envelope = part if envelope is None else np.maximum(envelope, part)
+            used += n_used
+    if envelope is None:
+        raise ValueError(f"{Path(h5_path).name} has no {stream_type} stream to audit")
+    if used == 0:
+        raise ValueError(f"{Path(h5_path).name} has no usable {stream_type} channel to audit")
+    fs, start, _ = layout.pop()
+    #marker times are on the recording's axis; the envelope counts from the stream's first sample
+    result = audit_markers(envelope, fs, markers - start, **settings)
+    result["unmarked_s"] = result["unmarked_s"] + start #back on the recording's axis
+    result.update(channels=used, fs=fs)
+    return result
