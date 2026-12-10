@@ -386,3 +386,144 @@ def make_cortical_block(path, fs: float = 50000.0, n_trains: int = 2, triplets: 
         stim.create_dataset("marker_lag_ms", data=np.full(m, 0.0))
     return {"fs": fs, "times": times, "probes": times[2::3], "weights": weights,
             "artifact_peak_s": ARTIFACT_DELAY_S - _ARTIFACT_WIDTH_S}
+
+
+def crosstalk_stim_rows(conditions=None, repeats: int = 1, start_s: float = 1.0, gap_offset_ms: float = 0.0) -> dict:
+    """
+    A crosstalk block's stim table, logged the way the TDT logs the lab's uh3_crosstalk_noSwitch protocol (read on the
+    8 standard crosstalk blocks): one row per voice per pulse. A step where one voice fires alone or both together logs
+    both voices' rows at each pulse, 0 uA on a voice that doesn't fire; a step where the voices take turns (_3, _4)
+    logs only the firing voice. Count is the par file's CountA/CountB; period_ms the par file's period for that voice
+    (45 ms for a single and for the voice that fires second in a pair whose voices take turns). The labeller reads no
+    period
+    Input:
+    conditions: lab condition names run in this order, repeats times. Default: the protocol's sequence
+        (crosstalk.SEQUENCE, 945 steps), once
+    repeats: how many times the list runs
+    start_s: the first pulse's time in s
+    gap_offset_ms: added to every pair gap, burst period and interleaved delay (the TDT's measured gaps sit up to
+        0.03 ms off the programmed)
+    Returns: {"time", "voice" (bytes), "amplitude_ua", "count", "period_ms": the rows in table order (time order, A
+        before B at a shared moment), "steps": [(condition, [(time s, firing voices "A"/"B"/"AB"), ...]), ...]}
+    Each step lasts the sequence file's step length (crosstalk.STEP_MS), start to next start
+    """
+    from preprocess_dbs.crosstalk import (BURST_DELAYS_MS, BURST_PERIODS_MS, BURST_PULSES, PAIR_GAPS_MS, SEQUENCE,
+                                          STEP_MS)
+    rows, steps = [], []
+    t = start_s
+    for condition in list(conditions or SEQUENCE) * repeats:
+        kind, variant = condition.split("_")[0], int(condition.split("_")[1])
+        turns = kind != "single" and variant in (3, 4) #the voices take turns: only the firing voice is logged
+        if kind == "single":
+            pulses, count, period = [(0.0, {1: "A", 2: "B", 5: "AB"}[variant])], 1, 45.0
+        elif kind.startswith("pp"):
+            period = PAIR_GAPS_MS[int(kind[2:])] + gap_offset_ms
+            order = {1: ("A", "A"), 2: ("B", "B"), 3: ("A", "B"), 4: ("B", "A"), 5: ("AB", "AB")}[variant]
+            pulses, count = [(0.0, order[0]), (period, order[1])], (1 if turns else 2)
+        else:
+            rate = kind[5:]
+            period, count = BURST_PERIODS_MS[rate] + gap_offset_ms, BURST_PULSES
+            if turns:
+                first, second = ("A", "B") if variant == 3 else ("B", "A")
+                delay = BURST_DELAYS_MS[rate] + gap_offset_ms
+                pulses = sorted([(k * period, first) for k in range(BURST_PULSES)] +
+                                [(k * period + delay, second) for k in range(BURST_PULSES)])
+            else:
+                pulses = [(k * period, {1: "A", 2: "B", 5: "AB"}[variant]) for k in range(BURST_PULSES)]
+        step = []
+        for k, (offset_ms, firing) in enumerate(pulses):
+            moment = t + offset_ms / 1000
+            step.append((moment, firing))
+            for voice in ("A", "B"):
+                fires = voice in firing
+                if turns and not fires:
+                    continue
+                #in a pair whose voices take turns, the second voice's period is the par file's 45 ms
+                logged = 45.0 if kind.startswith("pp") and turns and k == 1 else period
+                rows.append((moment, voice, 3000.0 if fires else 0.0, count, logged))
+        steps.append((condition, step))
+        t += STEP_MS[condition] / 1000
+    time, voice, amp, count, period = (np.array(c) for c in zip(*rows))
+    return {"time": time.astype(float), "voice": np.array([v.encode() for v in voice], dtype=object),
+            "amplitude_ua": amp.astype(float), "count": count.astype(int), "period_ms": period.astype(float),
+            "steps": steps}
+
+
+def make_crosstalk_block(path, conditions, repeats: int = 3, fs: float = 24414.0625, noise_v: float = 1e-7,
+                         seed: int = 0, clean_version: int = 7, dnu=("ecog_a4",)) -> dict:
+    """
+    Writes a made-up crosstalk block (UH stage 1, TDT) in the cleaned clean_dbs format: both leads in, voice A's pulses
+    evoke the made-up ERNA on lead 1, voice B's on lead 2, every pulse leaves its artifact on every channel. The stim
+    table is crosstalk_stim_rows(conditions, repeats), logged as the TDT logs the lab's protocol
+    Input:
+    path: where to write the .h5 file
+    conditions: the lab's condition names, run in this order, repeats times (a test sets crosstalk.SEQUENCE to the same
+        list, so the block runs "the sequence")
+    fs: the lead stream's rate (24414.0625 Hz, as the crosstalk blocks; the EMG is at 12207.03125)
+    noise_v: white noise on every channel, in volts
+    clean_version: 7 (do-not-use flags in the file, channel_dnu) or 6 (none: they come from dnu_channels.csv)
+    dnu: the channels marked do not use in a version 7 file (to_mne names); a version 6 file marks none
+    Returns: {"fs", "rows": crosstalk_stim_rows' dict, "weights": {channel: weight} of each lead's contacts (k / 8)}
+    Not made: saturation, recording gaps, impedance checks (their tables are written empty)
+    """
+    rng = np.random.default_rng(seed)
+    rows = crosstalk_stim_rows(conditions, repeats=repeats, start_s=1.0)
+    emg_fs = fs / 2
+    rows["time"] = np.round(rows["time"] * fs) / fs #on the sample grid, as clean_dbs stores them
+    duration = rows["time"][-1] + 0.7
+    ecog = [(f"ecog_{s}{k}", f"ecog_{'anterior' if s == 'a' else 'posterior'}", str(k)) for s in "ap" for k in range(1, 7)]
+    leads = [(f"lead{lead}_c{k}", f"lead{lead}", str(k)) for lead in (1, 2) for k in range(1, 9)]
+    channels = ecog + leads
+    names = [f"{g}_c{c}" if g.startswith("lead") else n for n, g, c in channels]
+    weights = {f"lead{lead}_c{k}": k / 8 for lead in (1, 2) for k in range(1, 9)}
+    data = np.zeros((len(channels), int(round(duration * fs))))
+    scales = np.array([artifact_scale(n) for n in names])
+    emg = np.zeros((4, int(round(duration * emg_fs))))
+    for voice, lead in (("A", 1), ("B", 2)):
+        fired = np.unique(rows["time"][(rows["voice"] == voice.encode()) & (rows["amplitude_ua"] > 0)])
+        response = [i for i, n in enumerate(names) if n.startswith(f"lead{lead}_")]
+        _add_pulses(data, fs, fired, scales, np.array([weights[names[i]] for i in response]), response)
+        _add_pulses(emg, emg_fs, fired, np.full(4, artifact_scale("emg")), np.zeros(0), [])
+    path = Path(path)
+    with h5py.File(path, "w") as f:
+        f.attrs["clean_version"] = clean_version
+        info = f.create_group("info")
+        for key, value in (("block", "crosstalk"), ("cohort", "synthetic"), ("stage", "stage1"),
+                           ("start", "2000-01-01T00:00:00.000000"), ("subject", "synthetic")):
+            info.attrs[key] = value
+        streams, flags = f.create_group("streams"), f.create_group("flags")
+        for name, signal, rate, chans, kind in (("ecos", data, fs, channels, "lfp"),
+                                                ("emgg", emg, emg_fs, [(f"emgg_{k}", "", "") for k in range(1, 5)],
+                                                 "emg")):
+            g = streams.create_group(name)
+            noisy = signal + rng.normal(0, noise_v, signal.shape)
+            g.create_dataset("data", data=noisy.astype(np.float32), compression="gzip", compression_opts=1)
+            g.create_dataset("channels", data=np.arange(1, len(chans) + 1))
+            if clean_version >= 7:
+                g.create_dataset("channel_dnu", data=np.array([1 if c[0] in dnu else 0 for c in chans], dtype=np.int8))
+                g.attrs["dnu_list"] = "listed"
+            if chans[0][1]:
+                g.create_dataset("channel_names", data=np.array([c[0] for c in chans], dtype="S"))
+                g.create_dataset("channel_group", data=np.array([c[1] for c in chans], dtype="S"))
+                g.create_dataset("channel_contact", data=np.array([c[2] for c in chans], dtype="S"))
+            g.attrs.update({"fs": rate, "type": kind, "units": "V", "start_time": 0.0, "device": "synthetic"})
+            sat = flags.create_group(f"saturation_{name}")
+            sat.create_dataset("channel", data=np.zeros(0, dtype=np.int64))
+            sat.create_dataset("start", data=np.zeros(0))
+            sat.create_dataset("end", data=np.zeros(0))
+        imp = flags.create_group("impedance_ecos")
+        for key, dtype in (("time", float), ("channel", np.int64), ("connected", np.int8), ("frequency", float),
+                           ("impedance", float)):
+            imp.create_dataset(key, data=np.zeros(0, dtype=dtype))
+        stim = f.create_group("stim")
+        n = len(rows["time"])
+        stim.create_dataset("time", data=rows["time"])
+        stim.create_dataset("confirmed", data=np.ones(n, dtype=np.int8))
+        stim.create_dataset("channel", data=-np.ones(n, dtype=np.int64))
+        stim.create_dataset("amplitude_ua", data=rows["amplitude_ua"])
+        stim.create_dataset("count", data=rows["count"].astype(np.int64))
+        stim.create_dataset("period_ms", data=rows["period_ms"])
+        stim.create_dataset("voice", data=rows["voice"], dtype=h5py.string_dtype("ascii"))
+        stim.create_dataset("source", data=np.array([b"PeA_" if v == b"A" else b"PeB_" for v in rows["voice"]],
+                                                    dtype=object), dtype=h5py.string_dtype("ascii"))
+    return {"fs": fs, "rows": rows, "weights": weights}

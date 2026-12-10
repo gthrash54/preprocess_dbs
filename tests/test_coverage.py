@@ -16,8 +16,8 @@ def _motif_runs(disposition):
 @pytest.mark.parametrize("row", coverage.COVERAGE, ids=[r["family"] for r in coverage.COVERAGE])
 def test_each_row_says_what_choose_profile_does(row):
     for cohort in row["cohorts"]:
-        facts = {"cohort": cohort, "stage": row["stage"], "subject": "S1", "block": "R1", "group_sizes": True,
-                 "streams": {}}
+        facts = {"cohort": cohort, "stage": row["stage"], "subject": "S1", "block": row.get("block", "R1"),
+                 "group_sizes": True, "streams": {}}
         runs = _motif_runs(row["motif_disposition"]) if "motif_disposition" in row else None
         if row["profile"] is None:
             with pytest.raises(errors.NoProfile):

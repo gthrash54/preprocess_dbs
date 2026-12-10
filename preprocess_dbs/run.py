@@ -81,10 +81,12 @@ def _case_row_text(cases_dir, facts: dict) -> str:
     rows = {}
     for name, keys in (("blocks.csv", ("subject", "block", "stage")), ("cases.csv", ("subject",)),
                        ("motif_runs.csv", ("subject", "block")), ("motif_run_table.csv", ("subject", "block")),
-                       ("case_rows.csv", ("subject", "block"))):
+                       ("case_rows.csv", ("subject", "block")), ("dnu_channels.csv", ("subject",))):
         if name in ("motif_run_table.csv", "case_rows.csv") and \
                 str(facts.get("cohort", "")).lower() not in ("motif", "dlpfc"):
             continue #read only for cortical-stimulation runs, so other blocks' fingerprints don't depend on it
+        if name == "dnu_channels.csv" and "crosstalk" not in str(facts.get("block", "")).lower():
+            continue #read only by the crosstalk path (its version 6 files have no do-not-use flags of their own)
         path = Path(cases_dir) / name
         if not path.is_file():
             rows[name] = "missing"
@@ -97,6 +99,9 @@ def _case_row_text(cases_dir, facts: dict) -> str:
         columns = {"subject": "study_id", "block": "run_id" if name.startswith(("motif_run", "case_rows")) else "block",
                    "stage": "stage"}
         mask = pd.Series(True, index=table.index)
+        if name == "dnu_channels.csv" and "study_id" in table: #matched without case, as crosstalk.table_bads does
+            mask &= table["study_id"].str.strip().str.lower() == str(facts.get("subject", "")).strip().lower()
+            keys = ()
         for key in keys:
             if columns[key] in table:
                 #stripped as read_case_rows strips them, so a padded key still finds its row
@@ -238,13 +243,13 @@ def colliding_outputs(paths, out_dir, others=()) -> dict:
     Returns: {path as text: (the shared output, [the other inputs])} for each of paths that collides; none of them
         is run, so neither overwrites the other (rename or drop one in the list)
     """
-    from preprocess_dbs.check import recording_facts, file_kind
+    from preprocess_dbs.check import recording_facts, readable
     out_dir = Path(out_dir).resolve() #as run_one, so the collision rows name the same absolute outputs
     where = {}
     pool = [str(p) for p in others] or [str(p) for p in paths]
     pool += [str(p) for p in paths if str(p) not in set(pool)] #paths missing from others still count
     for path in pool:
-        facts = recording_facts(path) if file_kind(path) == "cleaned" else {}
+        facts = recording_facts(path) if readable(path) else {}
         where.setdefault(str(output_path(path, facts, out_dir)), []).append(str(path))
     clash = {}
     for out, inputs in where.items():

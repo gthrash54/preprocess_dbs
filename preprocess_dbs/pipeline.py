@@ -139,6 +139,33 @@ PROFILES = {
         "row_keys": ("study_id", "stage", "stim_site", "condition", "channel"), #PROVISIONAL
         "bad_channels": "case_row", #dnu_list is "none" on all 93 files and there is no lab sheet: from the case row (unit M4), not written
     },
+    #UH stage 1 crosstalk blocks (crosstalk.py): both leads in, voice A on lead 1's contacts 2-3-4 and voice B on lead
+    #2's, the lab's uh3_crosstalk_noSwitch protocol (63 conditions x 15). Sarah has no finished method: her preprocess
+    #and parse handle these blocks, her deartifact.m says "not set up for crosstalk". The values follow stage 1 where
+    #it applies, each choice listed in PROVISIONAL
+    "crosstalk": {
+        "stream_types": ("lfp", "emg"),
+        "pulse_rows": "all",
+        "labeller": "crosstalk_protocol", #each event named from its step of the protocol (crosstalk.label_events)
+        "block_split": None, #one segment, first pulse - 2 ms to last + 50 ms, as hers (preprocess.m:427-560)
+        "stim_site": "both_leads_234", #2, 3 and 4 of both leads, dropped from the signal on both, as hers keeps [1, 5:8]
+        "lead_layout": "1-3-3-1",
+        "pairs": "all_pairs", #the pairs left without contacts 2-4: 6_5, 7_6, 5_7, 8_567, 567_1, 5_1 ... 8_1
+        "t0_ms": -2.0, #epochs from 2 ms before each event, as stage 1. PROVISIONAL
+        "epoch_end": "next_pulse", #as stage 1: to 0.1 ms before the next event, a pair's to 0.2 ms before the next step. PROVISIONAL
+        "average_baseline_ms": (4.0, 6.0), #as stage 1 (Q6). PROVISIONAL
+        "artifact": "none", #no template: her deartifact.m isn't set up for crosstalk, and her postprocess keeps both pulses. PROVISIONAL
+        "blank_template": None,
+        "short_epochs": "burst_pulses_before_last", #every burst pulse but its step's last gets the short detrend rule, as burst_1..9 in stage 1. PROVISIONAL
+        "measure_window_ms": (3.0, 20.0), #as stage 1, from the first pulse's artifact peak. PROVISIONAL
+        "measure_branches": ("not_deartifacted",),
+        "max_peaks": 8, #PROVISIONAL, as stage 1
+        "zscore_pre_ms": REQUIRED, #which single pulse (A, B or both) gives the baseline isn't chosen
+        "zscore_post_ms": REQUIRED,
+        "zscore_baseline_condition": REQUIRED,
+        "row_keys": ("study_id", "block", "condition", "channel"), #PROVISIONAL
+        "bad_channels": "lab_sheet",
+    },
 }
 
 #PROVISIONAL marks every setting above that is a working answer to an open question, with the question it answers.
@@ -147,6 +174,7 @@ PROFILES = {
 #MOTIF rule or a fact of how those files are laid out
 #The questions are written out in the toolboxes CLAUDE.md (Q1 to Q10) and in the notes for Walker
 _MOTIF_RULE = "Garrett's MOTIF rule (2026-12-01, RULE in his erna_search.py)"
+_XT_RULE = "crosstalk rule (2026-12-09, provisional: Sarah has no finished crosstalk method)"
 PROVISIONAL = {
     "stage1": {
         "blank_template": "Q1: is flattening the start of the template (about 0.5 to 0.7 ms) deliberate? Kept as hers (True) for now",
@@ -178,6 +206,20 @@ PROVISIONAL = {
         "max_peaks": "Q8: as stage 1 (8 stored, her 4 are the first slots)",
         "row_keys": f"{_MOTIF_RULE} groups by participant, operative stage, site, signal family and pulse-group type",
     },
+    "crosstalk": {
+        "t0_ms": f"{_XT_RULE}: epochs from -2 ms, as stage 1",
+        "epoch_end": f"{_XT_RULE}: to the next event, as stage 1; a pair's epoch holds both pulses",
+        "average_baseline_ms": f"{_XT_RULE}: stage 1's 4 to 6 ms from the epoch start (Q6 applies, and the artifact "
+                               "peaks about 1.4 ms after the logged pulse at 24 kHz, so the window is 0.5 to 2.5 ms "
+                               "after it)",
+        "artifact": f"{_XT_RULE}: not de-artifacted, as her postprocess keeps crosstalk's artifacts and both pulses",
+        "short_epochs": f"{_XT_RULE}: burst pulses before the last of their step use the short detrend rule, as "
+                        "stage 1's burst_1..9",
+        "measure_window_ms": f"{_XT_RULE}: 3 to 20 ms from the first pulse's artifact peak, as stage 1. A pair's or "
+                             "burst's later pulses fall inside it",
+        "max_peaks": "Q8: as stage 1 (8 stored, her 4 are the first slots)",
+        "row_keys": f"{_XT_RULE}: one row per condition and channel of a block",
+    },
 }
 
 #BUILT_IN lists the open questions whose working answer is built into a function, with no setting to change. They are
@@ -205,6 +247,14 @@ BUILT_IN = {
     },
     "stage2": {}, #nothing built yet
     "cortical": {}, #nothing built yet
+    "crosstalk": {
+        "voice_to_lead": f"{_XT_RULE}: voice A is lead 1 and B is lead 2, read from the artifact sizes on the 8 "
+                         "standard blocks (crosstalk.py)",
+        "trim_reference": f"{_XT_RULE}: each event is trimmed on the artifact peaks of the single pulse of the voice "
+                          "firing at its start (single_1, single_2 or single_5), per channel (crosstalk.clean_crosstalk)",
+        "pair_kept_whole": f"{_XT_RULE}: a pair's waveform keeps both pulses; no single is subtracted (her crosstalk "
+                           "postprocess)",
+    },
 }
 
 
@@ -1279,7 +1329,8 @@ def check_streams(h5_path, profile: str) -> dict:
         raise errors.UnusableStream(str(error).strip("'\"")) from error
     wanted = setting(profile, "stream_types")
     streams = {name: kind for name, kind in streams.items() if kind in wanted}
-    aligns = setting(profile, "artifact") == "refractory_template"
+    #the refractory template aligns its artifacts; the crosstalk path finds its trim peaks the same way (8 kHz low-pass)
+    aligns = setting(profile, "artifact") == "refractory_template" or profile == "crosstalk"
     with h5py.File(h5_path, "r") as f:
         for name, kind in streams.items():
             g = f["streams"][name]
@@ -1382,8 +1433,9 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
 def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None = None) -> dict:
     """
     One recording from its cleaned file to ERNA measures, in memory, under its profile (_run_block, or
-    cortical.run_cortical for "cortical"), then the suspect-contact flags (suspect.suspect_contacts) as one line in
-    result["block"]["suspect_contacts"] for a run that wasn't refused. The flags change no number
+    cortical.run_cortical for "cortical", crosstalk.run_crosstalk for "crosstalk"), then the suspect-contact flags
+    (suspect.suspect_contacts) as one line in result["block"]["suspect_contacts"] for a run that wasn't refused. The
+    flags change no number
     """
     from preprocess_dbs.suspect import safe_flag_text
     result = _run_block(h5_path, cases_dir, profile, crop_ms)
@@ -1455,6 +1507,9 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
     if profile == "cortical": #MOTIF and DLPFC: its own path (cortical.py), the same result dict
         from preprocess_dbs.cortical import run_cortical
         return run_cortical(h5_path, cases_dir, crop_ms=crop_ms)
+    if profile == "crosstalk": #UH stage 1 crosstalk blocks: its own path (crosstalk.py), the same result dict
+        from preprocess_dbs.crosstalk import run_crosstalk
+        return run_crosstalk(h5_path, cases_dir, crop_ms=crop_ms)
     try:
         from analyze_dbs import erna
     except ImportError as error:
