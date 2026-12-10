@@ -30,12 +30,15 @@ from pathlib import Path
 import h5py
 import pandas as pd
 
-from preprocess_dbs.block_file import BLOCK_FILE_VERSION, write_block
+from preprocess_dbs.block_file import BLOCK_FILE_VERSION, DEFAULT_OUTPUTS, write_block
 from preprocess_dbs.check import CLEAN_VERSION, check_block
 from preprocess_dbs.pipeline import PROFILES, run_block
 
 #the columns of a run's report, one row per block
 REPORT_COLUMNS = ["input", "output", "status", "code", "reason", "seconds"]
+#outputs written to the block file, by profile (block_file.DEFAULT_OUTPUTS, DBS bipolar only, for the others): a
+#cortical run has one average, and its response is read on the ECoG strip as well as the lead
+WRITTEN_OUTPUTS = {"cortical": ("dbs_bipolar", "dbs_commonavg", "ecog_bipolar", "ecog_commonavg")}
 
 
 def code_state(repo=None) -> dict:
@@ -140,7 +143,8 @@ def config_hash(profile: str | None, crop_ms, cases_dir, facts: dict, input_path
     """
     A short fingerprint of everything that decides a block's output: the profile's settings, crop_ms, the pipeline's
     version and commit, the block file version, the clean_dbs version read, the block's rows in blocks.csv, cases.csv
-    motif_runs.csv and motif_run_table.csv, the cleaned file's own fingerprint (input_fingerprint) and check_block's verdict. A block file
+    motif_runs.csv and motif_run_table.csv, the cleaned file's own fingerprint (input_fingerprint), check_block's verdict
+    and, for a profile in WRITTEN_OUTPUTS, the outputs written. A block file
     stamped with another fingerprint is out of date (is_complete). Not covered: a re-clean that changes only the
     signal samples at the same clean_dbs version (use --force)
     Input: profile (None when none fits), crop_ms, cases_dir (or None), facts: check.recording_facts' dict ({} when
@@ -152,6 +156,8 @@ def config_hash(profile: str | None, crop_ms, cases_dir, facts: dict, input_path
              "crop_ms": crop_ms, "pipeline_version": _pipeline_version(), "block_file_version": BLOCK_FILE_VERSION,
              "clean_version": CLEAN_VERSION, "case_rows": _case_row_text(cases_dir, facts), "commit": commit,
              "input": input_fingerprint(input_path) if input_path is not None else "", "verdict": verdict}
+    if profile in WRITTEN_OUTPUTS: #only where the outputs aren't the default, so other block files keep their hashes
+        parts["outputs"] = WRITTEN_OUTPUTS[profile]
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -224,7 +230,7 @@ def run_one(input_path, cases_dir, out_dir, crop_ms=None, force=False, code=None
             #not runnable: its answer is written down, so the next run skips it until the configuration changes
             result = {"status": "refused", "code": report["code"], "reason": report["reason"],
                       "block": report["block"], "segments": {}, "run": run}
-        write_block(result, out)
+        write_block(result, out, outputs=WRITTEN_OUTPUTS.get(profile, DEFAULT_OUTPUTS))
         row.update(status=result["status"], code=result["code"] or "", reason=result["reason"])
     except Exception as error: #a crash: reported with where it happened, no file, the run goes on
         where = traceback.extract_tb(error.__traceback__)[-1]
