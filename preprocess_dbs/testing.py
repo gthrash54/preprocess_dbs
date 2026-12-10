@@ -386,3 +386,59 @@ def make_cortical_block(path, fs: float = 50000.0, n_trains: int = 2, triplets: 
         stim.create_dataset("marker_lag_ms", data=np.full(m, 0.0))
     return {"fs": fs, "times": times, "probes": times[2::3], "weights": weights,
             "artifact_peak_s": ARTIFACT_DELAY_S - _ARTIFACT_WIDTH_S}
+
+
+def crosstalk_stim_rows(conditions=None, repeats: int = 1, start_s: float = 1.0, jitter_ms: float = 0.0) -> dict:
+    """
+    A crosstalk block's stim table, logged the way the TDT logs the lab's uh3_crosstalk_noSwitch protocol (read on the
+    8 standard crosstalk blocks): one row per voice per pulse. A step where one voice fires alone or both together logs
+    both voices' rows at each pulse, 0 uA on a voice that doesn't fire; a step where the voices take turns (_3, _4) logs
+    only the firing voice. Count is the par file's CountA/CountB; period the spacing (45 ms on a single's rows; the
+    labeller doesn't read it)
+    Input:
+    conditions: lab condition names (crosstalk.CONDITIONS, the default: all 63), run in this order, repeats times
+    repeats: how many times the whole list runs
+    start_s: the first pulse's time in s
+    jitter_ms: added to every pair gap and burst period (the TDT's measured gaps sit up to 0.03 ms off the programmed)
+    Returns: {"time", "voice" (bytes), "amplitude_ua", "count", "period_ms": the rows in table order (time order, A
+        before B at a shared moment), "steps": [(condition, [(time s, firing voices "A"/"B"/"AB"), ...]), ...]}
+    Each step starts 50 ms after the last pulse of the one before (a burst 500 ms), as the sequence file's step times
+    """
+    from preprocess_dbs.crosstalk import CONDITIONS, PAIR_GAPS_MS, BURST_PERIODS_MS, BURST_PULSES
+    rows, steps = [], []
+    t = start_s
+    for condition in list(conditions or CONDITIONS) * repeats:
+        kind, variant = condition.split("_")[0], int(condition.split("_")[1])
+        if kind == "single":
+            pulses, count, spacing, tail = [(0.0, "A" if variant == 1 else "B" if variant == 2 else "AB")], 1, 50.0, 50.0
+        elif kind.startswith("pp"):
+            spacing = PAIR_GAPS_MS[int(kind[2:])] + jitter_ms
+            order = {1: ("A", "A"), 2: ("B", "B"), 3: ("A", "B"), 4: ("B", "A"), 5: ("AB", "AB")}[variant]
+            pulses, count, tail = [(0.0, order[0]), (spacing, order[1])], (1 if variant in (3, 4) else 2), 50.0
+        else:
+            spacing = BURST_PERIODS_MS[kind[5:]] + jitter_ms
+            count, tail = BURST_PULSES, 500.0
+            if variant in (3, 4):
+                first, second = ("A", "B") if variant == 3 else ("B", "A")
+                pulses = sorted([(k * spacing, first) for k in range(BURST_PULSES)] +
+                                [(k * spacing + spacing / 2, second) for k in range(BURST_PULSES)])
+            else:
+                voice = {1: "A", 2: "B", 5: "AB"}[variant]
+                pulses = [(k * spacing, voice) for k in range(BURST_PULSES)]
+        step = []
+        for offset_ms, firing in pulses:
+            moment = t + offset_ms / 1000
+            step.append((moment, firing))
+            turns = kind != "single" and variant in (3, 4)
+            for voice in ("A", "B"):
+                fires = voice in firing
+                if turns and not fires: #the voices take turns: only the firing voice is logged
+                    continue
+                rows.append((moment, voice, 3000.0 if fires else 0.0, count, 45.0 if kind == "single" else spacing))
+        steps.append((condition, step))
+        #the next step: 50 ms after a single's or pair's last pulse; a burst's step is 9 periods + 500 ms long
+        t += ((BURST_PULSES - 1) * spacing if kind.startswith("burst") else pulses[-1][0]) / 1000 + tail / 1000
+    time, voice, amp, count, period = (np.array(c) for c in zip(*rows))
+    return {"time": time.astype(float), "voice": np.array([v.encode() for v in voice], dtype=object),
+            "amplitude_ua": amp.astype(float), "count": count.astype(int), "period_ms": period.astype(float),
+            "steps": steps}
