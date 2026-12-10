@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `stage2`: her stage 2 averaging (`average_condition`, `average_run`, `cut_epochs`, `condition_lengths`: per-epoch
+  and pre-TTL demeans, AIC detrend of averages over 5000 samples with the TTL window restored, (w1 + 3 w2) / 4, rest
+  trimmed 0.25 s) and artifact removal (`make_template`, `deartifact_condition`, `npeak_delay` as MATLAB alignsignals
+  npeak). Both checked against her lines run in MATLAB on made-up data (equal to 1e-13). Not yet wired to run_block
+- `bv.aic_detrend` sums each order's RSS from its residuals (as hers), not from the normal equations
 - `bv`: stage 2 (BrainVision) pulse labels from the pulse times (`label_bv`: rest, single, pairs by protocol ISI,
   bursts with and without probes, probes; runs split at 2 s; usable runs), her epoch windows (`bv_condition_windows`)
 - `testing.bv_stim_times`: a made-up stage 2 protocol run
