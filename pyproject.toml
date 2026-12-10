@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "preprocess_dbs"
-version = "0.2.0"
+version = "0.3.0"
 description = "Walker lab toolbox for preprocessing cleaned intraoperative DBS recordings (LFP and ERNA)"
 requires-python = ">=3.10"
 dependencies = ["numpy", "scipy", "h5py", "pandas", "mne", "pyyaml"]
