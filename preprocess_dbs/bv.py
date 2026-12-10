@@ -27,6 +27,14 @@ Differences from hers (each in notes_for_walker.md section 1):
     - a single followed by another single is kept (hers deletes the first, bug 5b.2), and its polarity is written
       (bug 5b.1)
     - runs are split at gaps over RUN_GAP_S, so the rest marker of each run in a six-run file is found
+    - a pair needs its test pulse followed by 50 ms, as hers, and a burst without probes its 500 ms tail; at a run's
+      end (no next pulse) those checks are waived, and a run's last pulse is a single only when it follows a single
+    - a pair is named by the protocol ISI nearest its measured gap (protocol_isi), and its epoch uses that ISI, so
+      repeats of one condition are one length
+    - usable_runs: a run is kept only if it looks like the protocol as a whole (protocol_problems): a rest marker
+      first, every pulse named, bursts 7.7 ms apart, every pair on the list, the 28 pair ISIs each given the same
+      number of times. A jittered pair read as its neighbour, a missing or extra marker or another protocol breaks
+      that balance. A run cut short (fewer repeats, all balanced) is kept
 Polarity (her MAT:229): 3000 uA is "cathodic" as stored (Q9: the sign convention isn't confirmed), 0 is "zero";
 no amplitude (a run the stimulator file didn't match) is "unknown"; any other amplitude is refused by the caller
 (uh3003 reversal: another protocol).
@@ -44,6 +52,7 @@ PROBES = 19
 REST_MIN_S = 1.0 #a run's rest marker is followed by its rest (5 or 10 s)
 RUN_GAP_S = 2.0 #runs are 10 to 30 s apart; nothing inside a run is longer than its rest
 PROTOCOL_AMPLITUDE_UA = 3000.0
+BURST_GAP_MS = 7.7 #between a burst's pulses (130 Hz), on every UH stage 2 file
 #the protocol's pair ISIs in ms, onset to onset, read on every UH stage 2 file: 28 per protocol, the 1921-pulse
 #version with 16.12 ms, the 1441, 2376 and 2401 versions with 16.0. A pair is named by the nearest one within SNAP_MS
 #of its measured gap (markers jitter by up to 0.06 ms: 11.98 for 12.04), so jitter can't split a condition; a gap off
@@ -56,7 +65,7 @@ SNAP_MS = 0.07
 def isi_ms(times) -> np.ndarray:
     """Each pulse's gap to the next onset in ms (onset to onset, her isi_ms); NaN for the last"""
     times = np.asarray(times, float)
-    return np.r_[np.diff(times) * 1000, np.nan]
+    return np.r_[np.diff(times) * 1000, np.nan] if len(times) else np.zeros(0)
 
 
 def isi_name(gap_ms: float) -> str:
@@ -106,7 +115,7 @@ def _label_run(isi: np.ndarray, amps: np.ndarray) -> list:
     while m < n:
         even = m + BURST_PULSES - 1 < n and all(_eq(isi[k], isi[m]) for k in range(m, m + BURST_PULSES - 1))
         last = m + BURST_PULSES - 1
-        if even and isi[m] < PROBE_MS - TOL_MS and _eq(isi[last], BURST_TAIL_MS):
+        if even and isi[m] < PROBE_MS - TOL_MS and (_eq(isi[last], BURST_TAIL_MS) or last == n - 1):
             for k in range(BURST_PULSES):
                 lab[m + k] = f"burstNoProbe_{k + 1}"
             m += BURST_PULSES
@@ -159,7 +168,8 @@ def label_bv(times, amplitudes=None) -> dict:
               "isi_ms", "polarity", "counts": {run: Counter of labels}, "unnamed": [(time s, why)], "off_list": pair
               gaps (ms) not within SNAP_MS of PAIR_ISIS_MS, "usable_runs": the runs whose every pulse is named, every
               pair on the list and every amplitude 3000 uA, 0 or unknown,
-              "other_amplitude": rows whose amplitude is neither 3000 uA, 0 nor missing}
+              "other_amplitude": rows whose amplitude is neither 3000 uA, 0 nor missing,
+              "unusable": {run: why} for each run not in usable_runs}
     A rest marker is labelled "rest"; it starts the rest, it isn't a pulse to average
     """
     order = np.argsort(np.asarray(times, float), kind="stable")
@@ -180,17 +190,55 @@ def label_bv(times, amplitudes=None) -> dict:
     off_list = sorted({round(float(gaps[i]), 2) for i, x in enumerate(labels) if x.endswith("_cond")
                        and not _on_list(gaps[i])})
     pol = polarity(amps)
-    #a run is usable when every pulse is named, every pair's ISI is the protocol's, and no amplitude is off it: a run
-    #broken off and restarted (uh3017) or another protocol (uh3005's TDT runs) leaves pulses misread as pairs
-    usable = []
+    #a run broken off and restarted (uh3017) or another protocol (uh3005's TDT runs) leaves pulses misread as pairs
+    usable, unusable = [], {}
     for run in np.unique(runs):
         idx = np.flatnonzero(runs == run)
-        named = all(labels[i] for i in idx)
-        on_list = all(_on_list(gaps[i]) for i in idx if labels[i].endswith("_cond"))
-        if named and on_list and not (pol[idx] == "other").any():
+        why = protocol_problems([labels[i] for i in idx], gaps[idx], pol[idx])
+        if why:
+            unusable[int(run)] = "; ".join(why)
+        else:
             usable.append(int(run))
     return {"times": times, "labels": labels, "runs": runs, "isi_ms": gaps, "polarity": pol, "counts": counts,
-            "unnamed": unnamed, "off_list": off_list, "usable_runs": usable, "other_amplitude": [float(times[i]) for i in np.flatnonzero(pol == "other")]}
+            "unnamed": unnamed, "off_list": off_list, "usable_runs": usable, "unusable": unusable,
+            "other_amplitude": [float(times[i]) for i in np.flatnonzero(pol == "other")]}
+
+
+def protocol_problems(labels, gaps, pol) -> list:
+    """
+    Why one run's labels don't look like the stage 2 protocol as a whole ([] when they do)
+    Input: the run's labels, gaps to the next onset (ms) and polarities, in time order
+    Checks: a rest marker first; every pulse named; bursts BURST_GAP_MS apart; every pair ISI on PAIR_ISIS_MS;
+    len(PAIR_ISIS_MS) - 1 distinct pair conditions (28: the list holds 16.0 and 16.12, one per protocol version), each
+    given the same number n of times; no singles or n of them; n or n - 1 bursts of each kind (a run cut short loses
+    its last burst); no amplitude off the protocol. Every UH stage 2 run that is the protocol passes (read 2026-12-10)
+    """
+    why = []
+    if not labels or labels[0] != "rest":
+        why.append("no rest marker first")
+    if not all(labels):
+        why.append(f"{sum(not x for x in labels)} pulse(s) no rule names")
+    burst = [g for x, g in zip(labels, gaps) if x.startswith("burst") and not x.endswith("_10")]
+    if not all(_eq(g, BURST_GAP_MS) for g in burst):
+        why.append("burst gaps not 7.7 ms")
+    cond = [(x[:-5], g) for x, g in zip(labels, gaps) if x.endswith("_cond")]
+    if not all(_on_list(g) for _, g in cond):
+        why.append("pair ISI off the protocol list")
+    reps = Counter(name for name, _ in cond)
+    if len(reps) != len(PAIR_ISIS_MS) - 1 or len(set(reps.values())) > 1:
+        why.append(f"{len(reps)} pair conditions, repeats {sorted(set(reps.values()))}")
+    elif reps:
+        n = next(iter(reps.values()))
+        singles = sum(x in ("single", "single_zero") for x in labels)
+        if singles not in (0, n):
+            why.append(f"{singles} singles for {n} repeats")
+        for family in ("burstNoProbe", "burstwProbe"):
+            k = sum(x == f"{family}_1" for x in labels)
+            if k not in (n, n - 1): #a run cut short loses at most its last burst
+                why.append(f"{k} {family} bursts for {n} repeats")
+    if (np.asarray(pol) == "other").any():
+        why.append("amplitude neither 3000 uA nor 0")
+    return why
 
 
 def _family(label: str) -> str:
@@ -210,10 +258,12 @@ def bv_condition_windows(times, labels, runs=None, t0_ms: float = -1.0, pair_tai
     - single, burst pulse, probe: t0_ms to the next onset (hers: exactly at it, bug 5b.12 lists the missing guard;
       guard_ms ends it that much earlier)
     - a pair's conditioning pulse: t0_ms to its ISI + pair_tail_ms (fixed, whatever comes next), named without
-      "_cond"; its test pulse gets no epoch of its own
+      "_cond"; its test pulse gets no epoch of its own. The ISI is the protocol's (protocol_isi of the measured gap),
+      as hers takes it from the .dat, so every repeat is one length
     - rest markers and unnamed pulses: none
     - the last pulse of a run (runs: split_runs' numbers; None = one run) has no next onset in its run, so no window,
-      unless it is a pair's conditioning pulse (fixed length). Hers had no next event there either (one run per file)
+      unless it is a pair's conditioning pulse (fixed length). Hers took a .dat ISI there and kept the epoch when
+      the recording ran long enough, so a run's last pulse (one repeat of one condition) is an epoch fewer here
     """
     times = np.asarray(times, float)
     runs = np.zeros(len(times), int) if runs is None else np.asarray(runs)
@@ -224,7 +274,7 @@ def bv_condition_windows(times, labels, runs=None, t0_ms: float = -1.0, pair_tai
         if label.endswith("_cond"):
             if i + 1 >= len(times) or runs[i + 1] != runs[i]:
                 continue
-            gap = (times[i + 1] - times[i]) * 1000
+            gap = protocol_isi((times[i + 1] - times[i]) * 1000)
             out.append((i, label[:-5], t0_ms / 1000, (gap + pair_tail_ms) / 1000))
             continue
         if i + 1 >= len(times) or runs[i + 1] != runs[i]:

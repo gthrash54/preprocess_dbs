@@ -102,14 +102,66 @@ def test_jittered_pair_gaps_snap_to_the_nearest_protocol_isi():
 
 
 def test_a_run_with_unnamed_pulses_or_an_off_list_pair_is_not_usable():
-    made = bv_stim_times(reps=1, runs=3, pair_isis=(2.0,))
+    made = bv_stim_times(reps=1, runs=3)
     assert bv.label_bv(made["times"])["usable_runs"] == [0, 1, 2]
     t = made["times"].copy()
     i = made["labels"].index("burstNoProbe_5", int(np.flatnonzero(made["runs"] == 1)[0]))
     t[i + 1:] += 0.0002
-    assert bv.label_bv(t)["usable_runs"] == [0, 2]
+    out = bv.label_bv(t)
+    assert out["usable_runs"] == [0, 2] and "no rule names" in out["unusable"][1]
     odd = bv_stim_times(reps=1, pair_isis=(6.5,))
     assert bv.label_bv(odd["times"])["usable_runs"] == []
+
+
+def _shift_after(made, label, ms, nth=0):
+    #the pulse times with every onset after the nth pulse labelled `label` moved by ms
+    t = made["times"].copy()
+    i = [k for k, x in enumerate(made["labels"]) if x == label][nth]
+    t[i + 1:] += ms / 1000
+    return t
+
+
+def test_a_jittered_pair_read_as_its_neighbour_breaks_the_balance():
+    #a 0.3 ms pair measured at 0.36 ms snaps to 0.4 (Codex D1): its run has 0.3 once short and 0.4 once over
+    made = bv_stim_times(reps=2)
+    out = bv.label_bv(_shift_after(made, "pair_isi0dot3_cond", 0.06))
+    assert "pair_isi0dot4_cond" in out["labels"] and out["usable_runs"] == []
+    assert "repeats [1, 2, 3]" in out["unusable"][0]
+
+
+def test_missing_or_extra_markers_and_other_bursts_are_not_usable():
+    made = bv_stim_times(reps=2)
+    t, labels = made["times"], made["labels"]
+    no_rest = bv.label_bv(t[1:])
+    assert no_rest["usable_runs"] == [] and "no rest marker" in no_rest["unusable"][0]
+    extra = bv.label_bv(np.sort(np.r_[t, t[1] - 0.05]))
+    assert extra["usable_runs"] == [] and "3 singles for 2 repeats" in extra["unusable"][0]
+    slow = t.copy()
+    for k in [i for i, x in enumerate(labels) if x.startswith("burstNoProbe_") and x != "burstNoProbe_10"]:
+        slow[k + 1:] += 0.0003 #8.0 ms bursts
+    out = bv.label_bv(slow)
+    assert out["usable_runs"] == [] and "burst gaps" in out["unusable"][0]
+
+
+def test_a_run_cut_short_after_a_burst_is_kept():
+    made = bv_stim_times(reps=3)
+    last = [i for i, x in enumerate(made["labels"]) if x == "burstNoProbe_10"][-1]
+    end = last + 1 #stopped before the third burst with probes
+    assert bv.label_bv(made["times"][:end])["usable_runs"] == [0]
+
+
+def test_no_pulses():
+    out = bv.label_bv(np.zeros(0))
+    assert out["labels"] == [] and len(out["isi_ms"]) == 0 and out["usable_runs"] == []
+    assert bv.bv_condition_windows(out["times"], out["labels"]) == []
+
+
+def test_repeats_of_one_pair_have_one_window_length():
+    made = bv_stim_times(reps=2, pair_isis=(12.04,), singles=False)
+    t = _shift_after(made, "pair_isi12dot04_cond", -0.06, nth=1) #the second repeat measured 11.98 ms
+    out = bv.label_bv(t)
+    w = [x for x in bv.bv_condition_windows(out["times"], out["labels"], out["runs"]) if x[1].startswith("pair")]
+    assert [x[1] for x in w] == ["pair_isi12dot04"] * 2 and w[0][3] == w[1][3] == pytest.approx(0.06204)
 
 
 def test_aic_detrend_removes_the_trend_her_polyfit_would():
