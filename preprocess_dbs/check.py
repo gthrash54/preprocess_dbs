@@ -66,6 +66,32 @@ def file_kind(path) -> str:
     return "unknown"
 
 
+#the one older clean_dbs version read too, for UH stage 1 crosstalk blocks only: their only cleaned copies are version 6.
+#6 to 7 changed no signal; 7 added channel_dnu, built from _cases/dnu_channels.csv, which the crosstalk path applies
+#itself from the case folder's copy of that table (crosstalk.table_bads)
+CROSSTALK_OLDER_VERSION = 6
+
+
+def readable(path) -> bool:
+    """
+    True for a cleaned file this toolbox reads: clean_dbs version CLEAN_VERSION, or a version 6 UH stage 1 crosstalk
+    block (CROSSTALK_OLDER_VERSION). Everything else needs cleaning again (file_kind says what it is)
+    """
+    kind = file_kind(path)
+    if kind == "cleaned":
+        return True
+    if kind != "cleaned_other":
+        return False
+    with h5py.File(path, "r") as f:
+        version = int(f.attrs["clean_version"])
+    if version != CROSSTALK_OLDER_VERSION:
+        return False
+    from preprocess_dbs.crosstalk import is_crosstalk_block
+    facts = recording_facts(path)
+    return (str(facts.get("cohort", "")).lower() in ("uh", "synthetic") and facts.get("stage") == "stage1"
+            and is_crosstalk_block(facts.get("block", "")))
+
+
 def recording_facts(h5_path) -> dict:
     """
     The facts choose_profile and describe read from a cleaned file: its info attributes, its streams and its pulse table
@@ -106,7 +132,8 @@ def choose_profile(facts: dict, motif_runs=None) -> str:
     facts: recording_facts' dict (cohort, stage, subject, block, group_sizes and the streams' devices are read)
     motif_runs: the case tables' motif_runs.csv as a pandas table (study_id, run_id, disposition), or None. Needed for
         the MOTIF and DLPFC cohorts, whose files don't say which protocol they hold
-    Returns: "stage1", "stage2" or "cortical"
+    Returns: "stage1", "stage2", "cortical" or "crosstalk" (a uh stage 1 block whose name holds "crosstalk":
+        crosstalk.is_crosstalk_block)
     Raises errors.NoProfile (E111) when:
         - a uh file's stage is neither stage1 nor stage2, or a stage1 file's pulse table has no group size on some row
           (a BrainVision table: the stage 1 labeller and the cable-move split read the group size), or one of its
@@ -127,7 +154,8 @@ def choose_profile(facts: dict, motif_runs=None) -> str:
             if brainvision:
                 raise errors.NoProfile(f"{where} says stage1, but stream(s) {brainvision} were recorded on "
                                        "BrainVision: the stage 1 steps are for the TDT rig")
-            return "stage1"
+            from preprocess_dbs.crosstalk import is_crosstalk_block
+            return "crosstalk" if is_crosstalk_block(facts.get("block", "")) else "stage1"
         if stage == "stage2":
             return "stage2"
         raise errors.NoProfile(f"{where}: a {cohort} file with stage {stage or 'blank'!r}, not stage1 or stage2")
@@ -202,7 +230,7 @@ def check_block(path, cases_dir=None) -> dict:
         warnings.simplefilter("always")
         try:
             report["kind"] = kind = file_kind(path)
-            if kind != "cleaned":
+            if not readable(path):
                 raise errors.NotACleanedFile(f"{Path(path).name}: {KIND_REASONS[kind]}")
             facts = report["facts"] = recording_facts(path)
             profile = report["profile"] = choose_profile(facts, read_motif_runs(cases_dir))
@@ -212,6 +240,12 @@ def check_block(path, cases_dir=None) -> dict:
                 audit = front["audit"]
                 report["pulses"] = {"markers": audit["markers"], "probes": int(len(front["probes"])),
                                     "dropped": dict(front["dropped"]), "audit_lag_ms": audit["lag_ms"]}
+            elif profile == "crosstalk": #UH stage 1 crosstalk: the same front checks as crosstalk.run_crosstalk
+                from preprocess_dbs.crosstalk import crosstalk_front
+                front = crosstalk_front(path, cases_dir, report["block"])
+                report["pulses"] = {"events": int(len(front["events"]["times"])),
+                                    "steps": int(sum(front["events"]["steps"].values())),
+                                    "complete": bool(front["events"]["complete"])}
             elif profile != "stage1":
                 check_streams(path, profile)
                 raise errors.ProfileNotBuilt(f"the {profile} profile fits, but {_NOT_BUILT[profile]}")

@@ -70,12 +70,14 @@ _FIXED = {
     "stage2": {"stream_types", "pulse_rows", "labeller", "stim_site", "lead_layout", "pairs", "t0_ms", "epoch_end",
                "average_baseline_ms", "artifact", "measure_branches", "row_keys", "bad_channels"},
     "cortical": {"stream_types", "stim_site", "bad_channels"},
+    "crosstalk": {"stream_types", "pulse_rows", "labeller", "stim_site", "lead_layout", "pairs", "measure_branches",
+                  "bad_channels"},
 }
 
 
 def test_every_profile_has_the_same_settings():
     names = set(PROFILES["stage1"])
-    assert set(PROFILES) == {"stage1", "stage2", "cortical"}
+    assert set(PROFILES) == {"stage1", "stage2", "cortical", "crosstalk"}
     for profile in PROFILES.values():
         assert set(profile) == names
 
@@ -87,7 +89,8 @@ def test_each_provisional_setting_names_its_question():
         for name, question in marks.items():
             assert name in PROFILES[stage], f"{stage}: {name} is marked provisional but isn't a setting"
             assert PROFILES[stage][name] is not REQUIRED and PROFILES[stage][name] is not None, f"{stage}: {name}"
-            assert re.search(r"Q\d+|MOTIF rule", question), f"{stage}: {name} doesn't say which question it answers"
+            assert re.search(r"Q\d+|MOTIF rule|crosstalk rule", question), \
+                f"{stage}: {name} doesn't say which question it answers"
 
 
 def test_the_working_answers_so_far_are_all_marked():
@@ -112,6 +115,8 @@ def test_unchosen_settings_are_the_ones_nobody_has_answered():
     assert required["stage1"] == set()
     assert required["stage2"] == {"measure_window_ms", "zscore_pre_ms", "zscore_post_ms", "zscore_baseline_condition"}
     assert required["cortical"] == {"short_epochs", "zscore_pre_ms", "zscore_post_ms", "zscore_baseline_condition"}
+    #which single pulse (A, B or both) would give a crosstalk baseline isn't chosen
+    assert required["crosstalk"] == {"zscore_pre_ms", "zscore_post_ms", "zscore_baseline_condition"}
 
 
 def test_setting_returns_a_value_and_refuses_an_unchosen_one():
@@ -131,7 +136,8 @@ def test_built_in_answers_name_their_question_and_are_not_settings():
     for stage, answers in BUILT_IN.items():
         for name, answer in answers.items():
             assert name not in PROFILES[stage], f"{stage}: {name} is both a setting and a built-in answer"
-            assert re.search(r"Q\d+|Walker notes", answer), f"{stage}: {name} doesn't say which question it answers"
+            assert re.search(r"Q\d+|Walker notes|crosstalk rule", answer), \
+                f"{stage}: {name} doesn't say which question it answers"
     #the open questions with one method in the code, as of 2026-12-03
     assert set(BUILT_IN["stage1"]) == {"detrend_rule", "rms_signal", "zscore_pooling", "peak_polarity_and_duration",
                                        "response_baselines", "eight_extrema_filter", "ring_pair", "extremum_times",

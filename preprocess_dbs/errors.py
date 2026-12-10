@@ -233,6 +233,15 @@ class PulseAuditFailed(ErnaError):
                  "affected groups) is Garrett's call")
 
 
+class NotCrosstalkProtocol(ErnaError):
+    """A crosstalk block whose stim table doesn't fit the lab's uh3_crosstalk_noSwitch protocol as the TDT logs it
+    (crosstalk.label_events): a step that can't be named, or firing rows whose count doesn't fit their condition (uh3001,
+    whose currents don't say which voice fired; the burst-assay blocks of uh3004 and uh3005, another protocol)."""
+    code = "E119"
+    next_step = ("a rule for this block's protocol or logging: uh3001 from the sequence order or the artifacts, the "
+                 "burst-assay blocks from their own parameter file")
+
+
 class RestNotUsable(ErnaWarning):
     """The block's rest window can't be placed: an impedance check logged outside the recording, so where its after
     effect ends isn't known (segment.rest_window)."""
@@ -249,6 +258,14 @@ class SaturatedChannels(ErnaWarning):
     code = "W102"
     next_step = ("look at those channels over the flagged times. If a channel of a pair the ERNA uses was clipped, "
                  "the averages of epochs overlapping it are suspect")
+
+
+class NoDoNotUseList(ErnaWarning):
+    """A crosstalk block cleaned with clean_dbs version 6 (no do-not-use flags in the file) that has no row in the case
+    folder's dnu_channels.csv: no channel is marked bad, because none is known, which isn't the same as none bad
+    (crosstalk.table_bads)."""
+    code = "W104"
+    next_step = "check the lab's do-not-use sheet for this block, and add its row (even one naming no channel)"
 
 
 class RecordingGap(ErnaWarning):

@@ -156,12 +156,20 @@ marker against its artifact and refuses the run (E117) if any marker or artifact
 triplet's third pulse is averaged from -2 to +50 ms around the artifact peak and post-processed without a template.
 Run on all 60 stimulation runs: 52 done, 8 refused by the audit.
 
-Not built yet: stage 2 (BrainVision, externalized leads), the other BrainVision cohorts (refused with a code), and
-crosstalk blocks (not supported; their names are refused today, with no other guard).
+UH stage 1 crosstalk blocks (profile "crosstalk", PROVISIONAL: Sarah has no finished crosstalk method): voice A on
+lead 1's contacts 2-3-4, voice B on lead 2's, the lab's uh3_crosstalk_noSwitch sequence (63 conditions x 15, in
+`preprocess_dbs/tables/`). `crosstalk.label_events` names each event from its step and refuses (E119) a table that
+doesn't run the sequence step for step; contacts 2-4 of both leads are left out; stage 1's epochs and averages, then
+the not-de-artifacted post-processing with both pulses of a pair kept; measures on every surviving ERNA pair, with
+`lead_fires`. Their only cleaned copies are clean_dbs version 6, read with the case folder's `dnu_channels.csv` for
+the do-not-use contacts. The 8 standard blocks are expected to run; uh3001 (both voices logged at every moment) and
+the uh3004/uh3005 burst-assay blocks are expected to be refused (E119). The real run on all 13 is XT4.
+
+Not built yet: stage 2 (BrainVision, externalized leads) and the other BrainVision cohorts (refused with a code).
 
 ## Which recordings it works on
 
 - **uh, TDT:** pulse labels and epoch lengths work. The stimulator logs each group's count and period.
 - **UG, BrainVision:** pulse labels come from the timing, since the markers don't carry a count.
-- **Crosstalk (two voices at once):** labels come out per voice with a warning, because a condition that uses both leads isn't in them. Epoch lengths refuse these tables for now, since which pulses should end a window isn't decided.
+- **Crosstalk (two voices, uh stage 1):** the crosstalk profile (above) names one event per moment from the protocol; `classify_pulses` and `condition_windows` alone still refuse these tables.
 - **The other BrainVision cohorts:** not yet. Their labels need their own source (a condition column, TTL codes or timing), and some need marker fixes in clean_dbs first.

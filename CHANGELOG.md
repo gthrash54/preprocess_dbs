@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Crosstalk path (UH stage 1, PROVISIONAL): `crosstalk.label_events` (events named from the lab's
+  uh3_crosstalk_noSwitch sequence, shipped in `tables/`, checked step for step), `crosstalk.run_crosstalk` through
+  `run_block` and `check_block`, profile "crosstalk". New codes E119 (not the crosstalk protocol) and W104 (a version
+  6 crosstalk file with no do-not-use row). Version 6 cleaned files are read for crosstalk blocks only
+  (`check.readable`), with the do-not-use contacts from `dnu_channels.csv`, which enters their rerun hash (study matched without case). The labeller also refuses a firing current other than
+  3000 uA, a voice logged twice at one moment, an interleaved burst whose voices' own periods drift, and an empty or
+  unreadable stim table. Crosstalk needs an LFP above 16 kHz; an EMG stream whose marks don't line up is left out
+  with a warning; left-out pairs (NaN rows) aren't measured
+- `testing.crosstalk_stim_rows` and `testing.make_crosstalk_block`: the protocol's stim table and a made-up block
+- `suspect.suspect_contacts`: flat or copied channels, reported in block files and check reports (changes no number)
+
 - Cortical-stimulation path (MOTIF, DLPFC; PROVISIONAL): `pulses.stim_audit` (markers vs artifacts),
   `pulses.label_trains` (triplets and trains), `cortical.run_cortical` through `run_block` and `check_block`. New
   codes E117 (pulse audit failed) and W601 (artifact peak unclear). Block files carry `stim_site`
