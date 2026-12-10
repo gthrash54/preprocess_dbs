@@ -30,12 +30,15 @@ from pathlib import Path
 import h5py
 import pandas as pd
 
-from preprocess_dbs.block_file import BLOCK_FILE_VERSION, write_block
+from preprocess_dbs.block_file import BLOCK_FILE_VERSION, DEFAULT_OUTPUTS, write_block
 from preprocess_dbs.check import CLEAN_VERSION, check_block
 from preprocess_dbs.pipeline import PROFILES, run_block
 
 #the columns of a run's report, one row per block
 REPORT_COLUMNS = ["input", "output", "status", "code", "reason", "seconds"]
+#outputs written to the block file, by profile (block_file.DEFAULT_OUTPUTS, DBS bipolar only, for the others): a
+#cortical run has one average, and its response is read on the ECoG strip as well as the lead
+WRITTEN_OUTPUTS = {"cortical": ("dbs_bipolar", "dbs_commonavg", "ecog_bipolar", "ecog_commonavg")}
 
 
 def code_state(repo=None) -> dict:
@@ -224,7 +227,7 @@ def run_one(input_path, cases_dir, out_dir, crop_ms=None, force=False, code=None
             #not runnable: its answer is written down, so the next run skips it until the configuration changes
             result = {"status": "refused", "code": report["code"], "reason": report["reason"],
                       "block": report["block"], "segments": {}, "run": run}
-        write_block(result, out)
+        write_block(result, out, outputs=WRITTEN_OUTPUTS.get(profile, DEFAULT_OUTPUTS))
         row.update(status=result["status"], code=result["code"] or "", reason=result["reason"])
     except Exception as error: #a crash: reported with where it happened, no file, the run goes on
         where = traceback.extract_tb(error.__traceback__)[-1]

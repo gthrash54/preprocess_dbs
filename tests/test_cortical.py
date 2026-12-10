@@ -173,3 +173,14 @@ def test_a_case_rows_table_reaches_the_block_file(tmp_path):
     analysis = pytest.importorskip("analyze_dbs.blocks")
     row = json.loads(analysis.read_block(tmp_path / "b.h5")["block"]["case_row"])
     assert row["recording_side"] == ["right", "inferred"] and row["notes"].startswith("side from")
+
+
+def test_run_one_keeps_the_ecog_of_a_cortical_run(made, tmp_path):
+    #a cortical run's response is read on the ECoG strip too: its block file holds every output
+    from preprocess_dbs.run import run_one
+    _, path, cases, _ = made
+    row = run_one(path, cases, tmp_path / "out", code={"commit": "test", "release": "dev"})
+    assert row["status"] == "done", row
+    outputs = read_block(row["output"])["segments"]["M1"]["outputs"]
+    assert set(outputs) == {"dbs_bipolar", "dbs_commonavg", "ecog_bipolar", "ecog_commonavg"}
+    assert outputs["ecog_bipolar"]["not_deartifacted"]["status"] == "ok"

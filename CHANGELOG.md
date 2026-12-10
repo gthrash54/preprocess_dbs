@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `run.WRITTEN_OUTPUTS`: a cortical run's block file holds every output (DBS and ECoG, bipolar and common average),
+  not only DBS bipolar: its response is read on the ECoG strip too
 - Crosstalk path (UH stage 1, PROVISIONAL): `crosstalk.label_events` (events named from the lab's
   uh3_crosstalk_noSwitch sequence, shipped in `tables/`, checked step for step), `crosstalk.run_crosstalk` through
   `run_block` and `check_block`, profile "crosstalk". New codes E119 (not the crosstalk protocol) and W104 (a version
