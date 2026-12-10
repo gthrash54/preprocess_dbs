@@ -92,11 +92,11 @@ PROFILES = {
     "stage2": {
         "stream_types": ("lfp",), #the lead stream only
         "pulse_rows": "confirmed", #UH and UG stage 2 pulses are confirmed by clean_dbs's rule for their sync code
-        "labeller": "dat_gaps", #her pattern rules on the gaps in the stimulator's .dat file (MAT:216-321). Not written: pulses.label_by_timing can't name bursts with probes or probe series
+        "labeller": "dat_gaps", #her pattern rules (MAT:216-321) on the markers' own gaps: bv.label_bv
         "block_split": None, #one stim contact per recording, nothing to split
-        "stim_site": "file_name", #the digits of the first number in the file name, one contact per digit (REF:57-60)
+        "stim_site": "file_name", #hers: the digits of the file name's first number (REF:57-60); here blocks.csv's stim_contacts, one per run (stage2.stim_plan)
         "lead_layout": "1-3-3-1",
-        "pairs": "stage2_pairs", #her 12 pairs with the opposite sign (2_3 = c2 - c3) plus a common average (GRR:8-89). Not written yet
+        "pairs": "stage2_pairs", #her 12 pairs with the opposite sign (2_3 = c2 - c3) plus a common average (GRR:8-89): stage2.rereference_stage2
         "t0_ms": -1.0, #her stage 2 epochs start 1 ms before the pulse (her dashboard's offset(1) = -1 ms)
         "epoch_end": "next_onset_pairs_plus_50_ms", #to the next onset with no guard; a pair runs its gap + 50 ms whatever comes next (PAR:59-84)
         "average_baseline_ms": "stage2_demean", #not a window: each epoch and the average lose their pre-TTL mean, then (pre-TTL mean + 3 x mean near the end) / 4 (PAR:104-127, 175-181)
@@ -245,7 +245,20 @@ BUILT_IN = {
         "stim_lead": "Walker notes, do any second-lead blocks stimulate the first lead? The newest lead in place is "
                      "taken as the stimulated one (pipeline.segment_block)",
     },
-    "stage2": {}, #nothing built yet
+    "stage2": {
+        "run_contacts": "Walker notes: a file of several runs is matched to blocks.csv's contacts in time order "
+                        "(stage2.stim_plan). Not written down anywhere",
+        "both_leads_paired": "Walker notes (stage 2 run): her stage 2 forms bipolar pairs on lead 1 only, because it reads dbs9-dbs16 as contacts "
+                             "9-16; both leads get her 12 pairs here (stage2.rereference_stage2)",
+        "common_average": "Walker notes (stage 2 questions): as hers, each contact minus the mean of every remaining contact of both leads "
+                          "(rereference_stage2 commonavg='all'; 'lead' gives stage 1's per-lead average)",
+        "alignment_channel": "Walker notes (stage 2 questions): as hers, the first channel; with the stimulated lead's pairs put first, that is its "
+                             "first pair (her files had only lead 1's pairs)",
+        "detrend_span": "Walker notes (stage 2 run): her whole-recording AIC detrend runs on each run's stretch (a file of several runs has "
+                        "no single recording to fit)",
+        "no_single": "Walker notes (stage 2 questions): runs with no single pulse (the 2376-pulse protocol) get no de-artifacted branch; uh3002 uses "
+                     "probe 19 as hers. Garrett's question",
+    },
     "cortical": {}, #nothing built yet
     "crosstalk": {
         "voice_to_lead": f"{_XT_RULE}: voice A is lead 1 and B is lead 2, read from the artifact sizes on the 8 "
@@ -1471,8 +1484,8 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
         attributes give the study (subject), block and stage
     cases_dir: the folder holding the case tables blocks.csv (study_id, block, stage, leads_in_place, stim_contacts,
         status) and cases.csv (study_id, target1, target2), as clean_dbs writes them
-    profile: a PROFILES name; "stage1" runs here, "cortical" in cortical.run_cortical (same result dict), "stage2"
-        is refused (segment_block and clean_conditions refuse it)
+    profile: a PROFILES name; "stage1" runs here, "cortical" in cortical.run_cortical, "crosstalk" in
+        crosstalk.run_crosstalk and "stage2" in stage2.run_stage2 (each the same result dict)
     crop_ms: passed to clean_conditions. None: her current end rule; 45: her June rule
     Returns: {
         "status": "done", "partial" (it ran, but a branch the profile measures didn't run for some segment, e.g. no
@@ -1510,6 +1523,9 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
     if profile == "crosstalk": #UH stage 1 crosstalk blocks: its own path (crosstalk.py), the same result dict
         from preprocess_dbs.crosstalk import run_crosstalk
         return run_crosstalk(h5_path, cases_dir, crop_ms=crop_ms)
+    if profile == "stage2": #UH BrainVision stage 2: its own path (stage2.py), the same result dict
+        from preprocess_dbs.stage2 import run_stage2
+        return run_stage2(h5_path, cases_dir, crop_ms=crop_ms)
     try:
         from analyze_dbs import erna
     except ImportError as error:

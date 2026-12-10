@@ -38,7 +38,8 @@ from preprocess_dbs.pipeline import PROFILES, run_block
 REPORT_COLUMNS = ["input", "output", "status", "code", "reason", "seconds"]
 #outputs written to the block file, by profile (block_file.DEFAULT_OUTPUTS, DBS bipolar only, for the others): a
 #cortical run has one average, and its response is read on the ECoG strip as well as the lead
-WRITTEN_OUTPUTS = {"cortical": ("dbs_bipolar", "dbs_commonavg", "ecog_bipolar", "ecog_commonavg")}
+WRITTEN_OUTPUTS = {"cortical": ("dbs_bipolar", "dbs_commonavg", "ecog_bipolar", "ecog_commonavg"),
+                   "stage2": ("dbs_bipolar", "dbs_commonavg")}
 
 
 def code_state(repo=None) -> dict:
@@ -88,8 +89,9 @@ def _case_row_text(cases_dir, facts: dict) -> str:
         if name in ("motif_run_table.csv", "case_rows.csv") and \
                 str(facts.get("cohort", "")).lower() not in ("motif", "dlpfc"):
             continue #read only for cortical-stimulation runs, so other blocks' fingerprints don't depend on it
-        if name == "dnu_channels.csv" and "crosstalk" not in str(facts.get("block", "")).lower():
-            continue #read only by the crosstalk path (its version 6 files have no do-not-use flags of their own)
+        if name == "dnu_channels.csv" and "crosstalk" not in str(facts.get("block", "")).lower() \
+                and facts.get("stage") != "stage2":
+            continue #read only by the crosstalk and stage 2 paths (version 6 files have no do-not-use flags)
         path = Path(cases_dir) / name
         if not path.is_file():
             rows[name] = "missing"

@@ -566,3 +566,72 @@ def bv_stim_times(reps: int = 2, singles: bool = True, pair_isis=None, runs: int
         t += run_gap_s
     times = np.round(np.array(times) * fs) / fs
     return {"times": times, "labels": labels, "runs": np.array(runs_out)}
+
+
+def make_stage2_block(path, reps: int = 2, runs: int = 1, singles: bool = True, block: str = "contact2",
+                      subject: str = "SYN2", leads: int = 1, fs: float = 50000.0, artifact_v: float = 0.05,
+                      noise_v: float = 1e-7, rest_s: float = 1.5, run_gap_s: float = 3.0, clean_version: int = 6,
+                      seed: int = 0, amplitudes: bool = True) -> dict:
+    """
+    Writes a made-up UH stage 2 recording (BrainVision, externalized leads) in the cleaned clean_dbs format: the stage
+    2 protocol (bv_stim_times(reps, singles, runs=runs)) on a lead stream of 8 contacts per lead (dbs1..dbs16, groups
+    lead1/lead2), every pulse's artifact on every contact (contact k scaled by k, so a bipolar pair keeps an artifact
+    over her 1500 uV alignment height: artifact_v sets its size) and the made-up ERNA on the stimulated lead after
+    every pulse not within REFRACTORY_MS of the one before
+    Input: path; reps, runs, singles: the protocol; block, subject: the info attributes (cohort "uh", stage "stage2");
+        leads: 1 or 2 in the stream; clean_version: 6 (as the copies on Box: no do-not-use flags) or 7;
+        amplitudes: write amplitude_ua (3000 uA, 0 for the rest markers; the first run only when runs > 1, as the
+        stimulator file matched the first run only)
+    Returns: {"fs", "times", "labels" (bv_stim_times'), "runs"}
+    """
+    rng = np.random.default_rng(seed)
+    made = bv_stim_times(reps=reps, singles=singles, runs=runs, rest_s=rest_s, run_gap_s=run_gap_s, fs=fs)
+    times = made["times"]
+    duration = times[-1] + 0.8
+    n = int(round(duration * fs))
+    names = [(f"dbs{(lead - 1) * 8 + k}", f"lead{lead}", str(k)) for lead in range(1, leads + 1) for k in range(1, 9)]
+    data = np.zeros((len(names), n))
+    scales = np.array([int(c) for _, _, c in names], float) * artifact_v / ARTIFACT_V
+    pulses = times[[i for i, x in enumerate(made["labels"]) if x != "rest"]]
+    stim_rows = [i for i, (_, g, _) in enumerate(names) if g == "lead1"]
+    _add_pulses(data, fs, pulses, scales, np.array([int(names[i][2]) / 8 for i in stim_rows]), stim_rows)
+    data += rng.normal(0, noise_v, data.shape)
+    amps = np.full(len(times), np.nan)
+    if amplitudes:
+        first = made["runs"] == 0
+        amps[first] = 3000.0
+        amps[first & (np.array(made["labels"]) == "rest")] = 0.0
+    path = Path(path)
+    with h5py.File(path, "w") as f:
+        f.attrs["clean_version"] = clean_version
+        info = f.create_group("info")
+        for key, value in (("block", block), ("cohort", "uh"), ("stage", "stage2"),
+                           ("start", "2000-01-01T00:00:00.000000"), ("subject", subject)):
+            info.attrs[key] = value
+        g = f.create_group("streams").create_group("lead")
+        g.create_dataset("data", data=data.astype(np.float32), compression="gzip", compression_opts=1)
+        g.create_dataset("channels", data=np.arange(1, len(names) + 1))
+        g.create_dataset("channel_names", data=np.array([c[0] for c in names], dtype="S"))
+        g.create_dataset("channel_group", data=np.array([c[1] for c in names], dtype="S"))
+        g.create_dataset("channel_contact", data=np.array([c[2] for c in names], dtype="S"))
+        if clean_version >= 7:
+            g.create_dataset("channel_dnu", data=np.zeros(len(names), dtype=np.int8))
+            g.attrs["dnu_list"] = "listed"
+        g.attrs.update({"fs": fs, "type": "lfp", "units": "V", "start_time": 0.0, "device": "brainvision"})
+        flags = f.create_group("flags")
+        flags.attrs["dnu"] = 0
+        sat = flags.create_group("saturation_lead")
+        for key, dtype in (("channel", np.int64), ("start", float), ("end", float)):
+            sat.create_dataset(key, data=np.zeros(0, dtype=dtype))
+        seg = flags.create_group("new_segments")
+        for key, dtype in (("time", float), ("missing", float), ("is_gap", np.int8)):
+            seg.create_dataset(key, data=np.zeros(0, dtype=dtype))
+        stim = f.create_group("stim")
+        k = len(times)
+        stim.create_dataset("time", data=times)
+        stim.create_dataset("confirmed", data=np.ones(k, dtype=np.int8))
+        stim.create_dataset("channel", data=-np.ones(k, dtype=np.int64))
+        stim.create_dataset("amplitude_ua", data=amps)
+        stim.create_dataset("count", data=np.ones(k, dtype=np.int64))
+        stim.create_dataset("period_ms", data=np.full(k, np.nan))
+    return {"fs": fs, "times": times, "labels": made["labels"], "runs": made["runs"]}

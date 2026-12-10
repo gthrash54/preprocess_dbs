@@ -62,7 +62,7 @@ BLOCK_FILE_VERSION = 2
 #the outputs written by default: the ERNA is measured on the DBS bipolar pairs. Others can be asked for
 DEFAULT_OUTPUTS = ("dbs_bipolar",)
 _BLOCK_KEYS = ("study_id", "block", "stage", "depth", "increment", "stim_lead", "lead_model", "target1", "target2",
-               "stim_site", "case_status", "case_row", "suspect_contacts")
+               "stim_site", "case_status", "case_row", "suspect_contacts", "runs_left_out", "segment_notes")
 _TEXT = h5py.string_dtype("utf-8")
 
 

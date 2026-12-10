@@ -182,13 +182,14 @@ def test_a_segment_without_a_single_is_refused(made_up, tmp_path, monkeypatch):
     assert "stim3" in report["reason"] and report["segments"]["stim3"]["unlabelled"] > 0
 
 
-def test_brainvision_file_waits_for_stage2(tmp_path):
+def test_a_stage2_file_goes_to_the_stage2_front(tmp_path):
+    #the stage 2 path is built (E3): a stage 2 file is checked by its front, here refused for having no blocks.csv row
     path = tmp_path / "bv.h5"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         make_block(path, kind="brainvision")
     report = check_block(path, _cases(tmp_path / "cases"))
-    assert (report["status"], report["code"], report["profile"]) == ("waiting", "E114", "stage2")
+    assert (report["status"], report["code"], report["profile"]) == ("refused", "E106", "stage2")
     assert report["segments"] == {}
 
 
