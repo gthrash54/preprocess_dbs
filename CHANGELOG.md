@@ -5,6 +5,8 @@
 - `bv`: stage 2 (BrainVision) pulse labels from the pulse times (`label_bv`: rest, single, pairs by protocol ISI,
   bursts with and without probes, probes; runs split at 2 s; usable runs), her epoch windows (`bv_condition_windows`)
 - `testing.bv_stim_times`: a made-up stage 2 protocol run
+- `bv.aic_detrend`: her whole-recording polynomial detrend (order 1-5 by AIC), fitted in chunks; `bv.STAGE2_PAIRS`:
+  her 12 stage 2 bipolar pairs with her sign (2_3 = c2 - c3)
 - `run.WRITTEN_OUTPUTS`: a cortical run's block file holds every output (DBS and ECoG, bipolar and common average),
   not only DBS bipolar: its response is read on the ECoG strip too
 - Crosstalk path (UH stage 1, PROVISIONAL): `crosstalk.label_events` (events named from the lab's

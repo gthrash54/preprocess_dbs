@@ -110,3 +110,34 @@ def test_a_run_with_unnamed_pulses_or_an_off_list_pair_is_not_usable():
     assert bv.label_bv(t)["usable_runs"] == [0, 2]
     odd = bv_stim_times(reps=1, pair_isis=(6.5,))
     assert bv.label_bv(odd["times"])["usable_runs"] == []
+
+
+def test_aic_detrend_removes_the_trend_her_polyfit_would():
+    rng = np.random.default_rng(0)
+    n = 30001
+    t = np.linspace(-1, 1, n)
+    noise = rng.normal(0, 1, (3, n))
+    trend = np.vstack([5 * t, 4 * t ** 2 - 3 * t, 6 * t ** 3 + 2 * t ** 2])
+    out, orders = bv.aic_detrend(noise + trend)
+    assert list(orders[:2]) == [1, 2] and orders[2] >= 3
+    #the same as numpy's least-squares polynomial of the chosen order, fitted on the whole channel
+    for ch in range(3):
+        idx = np.arange(n)
+        fit = np.polynomial.polynomial.Polynomial.fit(idx, (noise + trend)[ch], orders[ch])
+        assert out[ch] == pytest.approx((noise + trend)[ch] - fit(idx), abs=1e-8)
+    assert np.std(out - noise) < 0.05
+
+
+def test_aic_detrend_in_chunks_matches_one_pass(monkeypatch):
+    rng = np.random.default_rng(1)
+    x = rng.normal(0, 1, (2, 5000)) + np.linspace(0, 3, 5000) ** 2
+    whole = bv.aic_detrend(x)
+    monkeypatch.setattr(bv, "_CHUNK", 777)
+    chunked = bv.aic_detrend(x)
+    assert (whole[1] == chunked[1]).all() and np.allclose(whole[0], chunked[0], atol=1e-9)
+
+
+def test_stage2_pairs_are_hers_with_her_sign():
+    #her label 2_3 = d2 - d3; (A, B) = A - B in rereference.py
+    assert bv.STAGE2_PAIRS[:3] == [(2, 3), (3, 4), (4, 2)] and len(bv.STAGE2_PAIRS) == 12
+    assert (1, 234) in bv.STAGE2_PAIRS and (567, 234) in bv.STAGE2_PAIRS and (8, 567) in bv.STAGE2_PAIRS

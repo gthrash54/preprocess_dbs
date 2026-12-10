@@ -231,3 +231,68 @@ def bv_condition_windows(times, labels, runs=None, t0_ms: float = -1.0, pair_tai
             continue
         out.append((i, label, t0_ms / 1000, (times[i + 1] - times[i]) - guard_ms / 1000))
     return out
+
+
+#her stage 2 bipolar pairs (get_rereference.m in BV analyses, GRR:36-89), (A, B) = A - B as rereference.py takes
+#them: her label 2_3 is d2 - d3, the opposite sign of stage 1's (3, 2) for the same contacts. 234 and 567 are virtual
+#rings (rereference.add_virtual_rings: only when all three segments survive)
+STAGE2_PAIRS = [(2, 3), (3, 4), (4, 2), (5, 6), (6, 7), (7, 5), (2, 5), (3, 6), (4, 7), (1, 234), (567, 234),
+                (8, 567)]
+MAX_DETREND_ORDER = 5 #REF:118-184: orders 1 to 5
+_CHUNK = 1 << 20 #samples per chunk: the fit holds a 6 x 6 matrix, never the recording's design matrix
+
+
+def _legendre(n: int, start: int, stop: int, order: int) -> np.ndarray:
+    #Legendre polynomials 0..order at samples start..stop-1 of n, time scaled to [-1, 1]: well conditioned at any n
+    t = 2.0 * np.arange(start, stop) / max(n - 1, 1) - 1.0
+    return np.polynomial.legendre.legvander(t, order)
+
+
+def aic_detrend(data, max_order: int = MAX_DETREND_ORDER) -> tuple:
+    """
+    Her whole-recording polynomial detrend (REF:118-184), per channel: fit polynomials of order 1 to max_order by
+    least squares, score each by AIC = 2 (order + 1) + N log(RSS / N), and subtract the one with the lowest score.
+    She fits the standardized channel ((x - mean) / sd); that scales every RSS by the same factor, so the order chosen
+    and the trend removed are the same as fitting x itself, which this does. The fit runs in chunks on Legendre
+    polynomials of time scaled to [-1, 1] (the same polynomials as her polyfit, better conditioned), so a recording of
+    millions of samples needs no design matrix in memory
+    Input: data: channels x samples (any units); max_order: the highest order tried
+    Returns: (detrended copy, the order chosen per channel)
+    A channel with a NaN is left as it is, with order 0
+    """
+    x = np.atleast_2d(np.asarray(data, float))
+    n = x.shape[1]
+    out = x.copy()
+    orders = np.zeros(x.shape[0], int)
+    if n <= max_order + 1:
+        return out, orders
+    k = max_order + 1
+    gram = np.zeros((k, k))
+    rhs = np.zeros((x.shape[0], k))
+    sq = np.zeros(x.shape[0])
+    for start in range(0, n, _CHUNK):
+        stop = min(n, start + _CHUNK)
+        v = _legendre(n, start, stop, max_order)
+        gram += v.T @ v
+        rhs += x[:, start:stop] @ v
+        sq += np.einsum("ij,ij->i", x[:, start:stop], x[:, start:stop])
+    coefs = {}
+    for ch in range(x.shape[0]):
+        if not np.isfinite(sq[ch]):
+            continue
+        best = None
+        for order in range(1, max_order + 1):
+            g, b = gram[:order + 1, :order + 1], rhs[ch, :order + 1]
+            c = np.linalg.solve(g, b)
+            rss = max(sq[ch] - 2 * c @ b + c @ g @ c, np.finfo(float).tiny)
+            aic = 2 * (order + 1) + n * np.log(rss / n)
+            if best is None or aic < best[0]:
+                best = (aic, order, c)
+        orders[ch] = best[1]
+        coefs[ch] = np.r_[best[2], np.zeros(max_order - best[1])]
+    for start in range(0, n, _CHUNK):
+        stop = min(n, start + _CHUNK)
+        v = _legendre(n, start, stop, max_order)
+        for ch, c in coefs.items():
+            out[ch, start:stop] -= v @ c
+    return out, orders
