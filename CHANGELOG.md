@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Stage 2 path (UH BrainVision, externalized leads): `stage2.run_stage2` through `run_block` and `check_block`,
+  profile "stage2" (no longer refused E114). Per usable run: the lead stream, stim and do-not-use contacts out, her
+  AIC detrend, her 12 pairs on both leads plus her common average (`rereference_stage2`), her averaging and her
+  artifact removal routed as hers (`deartifact_run`: rest and sham singles copied, uh3 pairs at 20 and 25 ms left
+  out, uh3002's probe 19 as its single). Run-to-contact matching from blocks.csv (`stim_plan`, PROVISIONAL). Version
+  6 cleaned files are read for UH stage 2 as for crosstalk. No measures until the stage 2 window is chosen
+- `testing.make_stage2_block`: a made-up UH stage 2 recording; block files keep `runs_left_out`
 - `stage2`: her stage 2 averaging (`average_condition`, `average_run`, `cut_epochs`, `condition_lengths`: per-epoch
   and pre-TTL demeans, AIC detrend of averages over 5000 samples with the TTL window restored, (w1 + 3 w2) / 4, rest
   trimmed 0.25 s) and artifact removal (`make_template`, `deartifact_condition`, `npeak_delay` as MATLAB alignsignals

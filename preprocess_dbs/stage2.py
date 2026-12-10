@@ -33,6 +33,9 @@ Differences from hers (each in notes_for_walker.md section 1):
 - her windows are written for 50 kHz; at a rate under 12.5 kHz her last-4-ms window is empty (her mean is NaN), so
   average_condition refuses such a rate
 """
+import warnings
+from pathlib import Path
+
 import numpy as np
 
 from preprocess_dbs.bv import aic_detrend
@@ -331,3 +334,363 @@ def deartifact_condition(data, template, fs: float, single=None, isi_ms=None, sc
     out = xs.copy()
     out[:, :k] -= ts[:, :k]
     return {"data": _demean(out, fs), "shift": shift}
+
+
+#Unit E3: one stage 2 recording through run_block (profile "stage2"). Her REF step (uh3stage2_rereference_filter_erps.m)
+#then PAR and DEA above, one run at a time
+PROFILE = "stage2"
+OUTPUTS = ("dbs_bipolar", "dbs_commonavg")
+RUN_PAD_S = (0.01, 0.6) #signal read before a run's rest marker and after its last pulse (a burst's 500 ms tail)
+
+
+def stim_plan(block_name: str, row: dict, n_runs: int) -> tuple:
+    """
+    The stimulated lead and each run's stim contact, from the block's blocks.csv row
+    Her REF:57-60 takes the contacts from the digits of the file name's first number; blocks.csv holds the same
+    ("contact3" -> 3, "dbs2_5" -> 5) and, for a file of several runs, one contact per run ("2-3-4-5-6-7"), which are
+    matched to the runs in time order (PROVISIONAL: the order isn't written down anywhere)
+    Lead: the digit after "dbs" or "lead" in the block name ("dbs2_5", "stage2_lead2"), else lead 1 when one lead is in
+    (her stage 2 builds pairs on lead 1 only)
+    Returns: (lead number, [contact per run])
+    Raises errors.StimContactsNotHandled (E108) for contacts that aren't one digit per run ("3+ patch-" and the like:
+    another protocol), a count that doesn't match the runs, or a lead the name doesn't give with two leads in
+    """
+    import re
+    from preprocess_dbs import errors
+    text = str(row.get("stim_contacts", "")).strip()
+    if not re.fullmatch(r"\d(-\d)*", text):
+        raise errors.StimContactsNotHandled(f"{block_name}: stim contacts {text or 'blank'!r} in blocks.csv aren't one "
+                                            "lead contact per run (the stage 2 protocol)")
+    contacts = [int(c) for c in text.split("-")]
+    if not all(1 <= c <= 8 for c in contacts):
+        raise errors.StimContactsNotHandled(f"{block_name}: stim contacts {text} aren't lead contacts 1-8")
+    if len(contacts) != n_runs:
+        raise errors.StimContactsNotHandled(f"{block_name}: {n_runs} run(s) in the file, {len(contacts)} stim "
+                                            f"contact(s) in blocks.csv ({text}), so the runs can't be matched")
+    m = re.search(r"(?:dbs|lead)(\d)", block_name.lower())
+    if m:
+        lead = int(m.group(1))
+    elif str(row.get("leads_in_place", "")).strip() in ("1", "1.0"):
+        lead = 1
+    else:
+        raise errors.StimContactsNotHandled(f"{block_name}: two leads are in and the name doesn't say which was "
+                                            "stimulated")
+    if lead not in (1, 2):
+        raise errors.StimContactsNotHandled(f"{block_name}: lead {lead} in the name")
+    return lead, contacts
+
+
+def stage2_front(h5_path, cases_dir, block: dict) -> dict:
+    """
+    The checks of a stage 2 recording that need no signal, shared by check_block and run_stage2: a cleaned file (version
+    7, or version 6 for UH stage 2: the copies on Box), the stage 2 profile, its blocks.csv row (status match, a 1-3-3-1
+    lead), a lead stream, the stage 2 labels (bv.label_bv) with at least one usable run, and each run's stim contact
+    Input: as run_block; block is filled in as the facts are read
+    Returns: {"labels": label_bv's dict, "lead_stream", "fs", "start", "duration", "stim_lead", "contacts" ({run:
+        contact} for every run), "usable" (runs to average), "unusable" ({run: why}), "bads" (table_bads' tuple or None),
+        "clean_version"}
+    Raises the coded errors run_stage2 lists, FileNotFoundError for a missing case table
+    """
+    import h5py
+    from preprocess_dbs import errors
+    from preprocess_dbs.bv import label_bv
+    from preprocess_dbs.check import KIND_REASONS, choose_profile, file_kind, read_motif_runs, readable, recording_facts
+    from preprocess_dbs.crosstalk import table_bads
+    from preprocess_dbs.pipeline import LEAD_LAYOUTS, _case_rows, check_streams, setting
+    if not readable(h5_path):
+        raise errors.NotACleanedFile(f"{h5_path}: {KIND_REASONS[file_kind(h5_path)]}")
+    facts = recording_facts(h5_path)
+    study_id, block_name, stage = facts["subject"], facts["block"], facts["stage"]
+    block.update(study_id=study_id, block=block_name, stage=stage)
+    chosen = choose_profile(facts, read_motif_runs(cases_dir))
+    if chosen != PROFILE:
+        raise errors.WrongProfile(f"the file fits the {chosen!r} profile, and the block was asked to run as {PROFILE!r}")
+    if cases_dir is None:
+        raise errors.NotInCaseTable("no case-table folder was given, so the block's row can't be read",
+                                    next_step="pass the folder holding blocks.csv and cases.csv (or set ERNA_CASES)")
+    row, targets = _case_rows(cases_dir, study_id, block_name, stage)
+    if row["status"] != "match":
+        raise errors.CaseNotSettled(f"{study_id} {block_name}: case-table status {row['status'] or 'blank'!r}")
+    model = row["lead_model"].strip()
+    block.update(lead_model=model, target1=targets.iloc[0]["target1"], target2=targets.iloc[0]["target2"])
+    if LEAD_LAYOUTS.get(model) != setting(PROFILE, "lead_layout"):
+        raise errors.UnknownLeadModel(f"{study_id}'s lead model in cases.csv is {model or 'blank'!r}; the stage 2 "
+                                      f"pairs are for {setting(PROFILE, 'lead_layout')} leads")
+    streams = check_streams(h5_path, PROFILE)
+    with h5py.File(h5_path, "r") as f:
+        version = int(f.attrs["clean_version"])
+        leads = [n for n, k in streams.items() if k == "lfp" and "channel_group" in f["streams"][n]
+                 and any(g.startswith(b"lead") for g in f["streams"][n]["channel_group"][:])]
+        if len(leads) != 1:
+            raise errors.UnusableStream(f"{block_name}: {len(leads)} lfp streams hold lead contacts ({leads}); the stage 2 "
+                                        "path reads one")
+        g = f["streams"][leads[0]]
+        if "channel_contact" not in g or not all(c.strip().isdigit() for c in g["channel_contact"].asstr()[:]):
+            raise errors.UnusableStream(f"{block_name}: the lead stream {leads[0]} has no contact number per channel")
+        fs, start = float(g.attrs["fs"]), float(g.attrs.get("start_time", 0.0))
+        duration = start + g["data"].shape[1] / fs
+        if "stim" not in f or "time" not in f["stim"]:
+            raise errors.NoPulseLabels(f"{block_name} has no stim table")
+        times = f["stim/time"][:]
+        amps = f["stim/amplitude_ua"][:] if "amplitude_ua" in f["stim"] else None
+        confirmed = f["stim/confirmed"][:].astype(bool) if "confirmed" in f["stim"] else np.ones(len(times), bool)
+    if (~confirmed).any(): #the profile reads confirmed rows only (pulse_rows "confirmed")
+        errors.warn(errors.ChannelsLeftOut, f"{block_name}: {int((~confirmed).sum())} unconfirmed stim row(s) left out")
+        times, amps = times[confirmed], (amps[confirmed] if amps is not None else None)
+    if not len(times):
+        raise errors.NoPulseLabels(f"{block_name} has no pulses (a rest or LFP recording)")
+    labels = label_bv(times, amps)
+    n_runs = len(np.unique(labels["runs"]))
+    lead, contacts = stim_plan(block_name, row, n_runs)
+    block["stim_lead"] = f"lead{lead}"
+    if not labels["usable_runs"]:
+        raise errors.NoPulseLabels(f"{block_name}: no run is the stage 2 protocol ("
+                                   + "; ".join(f"run {r + 1}: {w}" for r, w in labels["unusable"].items()) + ")")
+    bads = table_bads(cases_dir, study_id, stage, block_name) if version != 7 else None
+    if bads is not None and not bads[2]:
+        errors.warn(errors.NoDoNotUseList, f"{study_id} {block_name} isn't in dnu_channels.csv, so its bad channels "
+                    "aren't known")
+    return {"labels": labels, "lead_stream": leads[0], "fs": fs, "start": start, "duration": duration,
+            "stim_lead": lead, "contacts": dict(enumerate(contacts)), "usable": labels["usable_runs"],
+            "unusable": labels["unusable"], "bads": bads, "clean_version": version}
+
+
+def rereference_stage2(data, names, stim_lead: int, commonavg: str = "all") -> dict:
+    """
+    Her stage 2 re-referencing (GRR:8-89) of the detrended contacts
+    Input: data: contacts x samples; names: lead<N>_c<k> per row (bad and stim contacts already removed); stim_lead: its
+        pairs come first (her alignment reads the first channel); commonavg: "all" (hers: each contact minus the mean
+        of every remaining contact of both leads) or "lead" (each lead's own, as stage 1)
+    Returns: {"dbs_bipolar": (data, names), "dbs_commonavg": (data, names)}. Bipolar: bv.STAGE2_PAIRS on each lead,
+        "lead1_c2-lead1_c3" = c2 - c3 (her sign), the rings 234 and 567 only when all three segments remain. Her code
+        forms pairs on lead 1 only (it reads the contact number from "dbs9".."dbs16" as 9..16); both leads get them here
+    """
+    from preprocess_dbs.bv import STAGE2_PAIRS
+    rows = {n: data[i] for i, n in enumerate(names)}
+    order = [stim_lead] + [x for x in (1, 2) if x != stim_lead]
+    bip, bip_names = [], []
+    for lead in order:
+        have = dict(rows)
+        for ring in ("234", "567"):
+            parts = [f"lead{lead}_c{c}" for c in ring]
+            if all(p in have for p in parts):
+                have[f"lead{lead}_c{ring}"] = np.mean([have[p] for p in parts], axis=0)
+        for a, b in STAGE2_PAIRS:
+            na, nb = f"lead{lead}_c{a}", f"lead{lead}_c{b}"
+            if na in have and nb in have:
+                bip.append(have[na] - have[nb])
+                bip_names.append(f"{na}-{nb}")
+    if commonavg not in ("all", "lead"):
+        raise ValueError(f"commonavg is 'all' or 'lead', not {commonavg!r}")
+    ordered = sorted(names, key=lambda n: (order.index(int(n[4])), int(n.split("_c")[1]))) #stim lead first
+    groups = [ordered] if commonavg == "all" else [[n for n in ordered if n.startswith(f"lead{x}_")] for x in order]
+    car, car_names = [], []
+    for group in groups:
+        if len(group) < 2:
+            continue
+        mean = np.mean([rows[n] for n in group], axis=0)
+        car += [rows[n] - mean for n in group]
+        car_names += [f"{n}-avg" for n in group]
+    empty = np.zeros((0, data.shape[1]))
+    return {"dbs_bipolar": (np.array(bip) if bip else empty, bip_names),
+            "dbs_commonavg": (np.array(car) if car else empty, car_names)}
+
+
+def _pair_isi(condition: str):
+    #a pair condition's protocol ISI in ms from its name (pair_isi0dot3 -> 0.3), None for any other condition
+    if not condition.startswith("pair_isi"):
+        return None
+    return float(condition[len("pair_isi"):].replace("dot", "."))
+
+
+def deartifact_run(averages: dict, fs: float, study_id: str, scale: float = 1.0, skip_pairs: bool = True) -> dict:
+    """
+    Her DEA routing (DEA:66-161, 420-609) over one run's averages of one output: the single (or her stand-in), the
+    template from the pairs under ABSREF_MAX_MS, then every condition: rest and sham singles copied, uh3 pairs at
+    SKIPPED_PAIRS_MS left out (skip_pairs), the rest de-artifacted
+    Input: averages: {condition: channels x samples}; study_id; scale: data units per uV (1e-6 for volts)
+    Returns: {"data": {condition: channels x samples}, "shift": {condition: shift}, "status": "ok" or why there is no
+        de-artifacted branch, "left_out": {condition: why}, "single": the condition used as the single, "delays"}
+    The run's polarity is one group: 3000 uA cathodic, or unknown where the stimulator file didn't match; zero-amplitude
+    singles are their own condition ("single_zero") and copied, as hers
+    """
+    single_name = SINGLE_STAND_IN.get(str(study_id).strip().lower(), "single")
+    out = {"data": {}, "shift": {}, "status": "ok", "left_out": {}, "single": single_name, "delays": {}}
+    if single_name not in averages:
+        out["status"] = (f"no {single_name} average: her template needs a single pulse (the 2376-pulse protocol has "
+                         "none; which stand-in to use is Garrett's question)")
+        return out
+    single = averages[single_name]
+    absref = {_pair_isi(c): a for c, a in averages.items() if _pair_isi(c) is not None and _pair_isi(c) < ABSREF_MAX_MS}
+    if not absref:
+        out["status"] = f"no pair under {ABSREF_MAX_MS:g} ms for the template"
+        return out
+    made = make_template(single, absref, fs, scale=scale)
+    out["delays"] = made["delays"]
+    if made["template"] is None:
+        out["status"] = "no template: " + "; ".join(f"{k:g} ms pair: {w}" for k, w in made["why"].items())
+        return out
+    for condition, data in averages.items():
+        isi = _pair_isi(condition)
+        if condition == "rest" or condition.endswith("_zero"):
+            out["data"][condition] = data
+            continue
+        if skip_pairs and isi is not None and any(abs(isi - s) < 1e-9 for s in SKIPPED_PAIRS_MS):
+            out["left_out"][condition] = "uh3 pairs at 20 and 25 ms are left out (hers, DEA:435-436)"
+            continue
+        try:
+            r = deartifact_condition(data, made["template"], fs, single=single if isi is not None else None,
+                                     isi_ms=isi, scale=scale)
+        except NoArtifactPeak as error:
+            out["left_out"][condition] = str(error)
+            continue
+        out["data"][condition], out["shift"][condition] = r["data"], r["shift"]
+    return out
+
+
+def _evoked(data, names, fs, condition, nave):
+    import mne
+    info = mne.create_info(list(names), fs, "dbs")
+    tmin = 0.0 if condition == "rest" else -ttl_index(fs) / fs
+    return mne.EvokedArray(np.asarray(data), info, tmin=tmin, nave=int(nave), comment=condition, verbose=False)
+
+
+def loudest_contact(data, names, ttl, labels, fs: float, n: int = 20):
+    """
+    The contact with the largest stim artifact in a run: the median over up to n single pulses (or the run's first
+    pulses, when it has no single) of each contact's peak-to-peak from the TTL to 0.5 ms after it. A diagnostic only.
+    On the 48 runs of the UH one-run files, whose stim contact is known (2026-12-10), the loudest contact was never the
+    stim contact itself but a segment of its own row (2-3-4 or 5-6-7) in 47; so a run whose loudest contact is outside
+    its planned stim contact's row may be matched to the wrong contact (same_row; stim_plan's run order)
+    Input: data: contacts x samples (before any is dropped); names; ttl: the run's pulse samples; labels: theirs
+    Returns: (name, its median peak-to-peak), or ("", nan) when no pulse fits in the data
+    """
+    pick = [t for t, x in zip(ttl, labels) if x in ("single", "single_zero")] or \
+        [t for t, x in zip(ttl, labels) if x and x != "rest"]
+    span = _mround(0.0005 * fs)
+    pick = [t for t in pick if 0 <= t and t + span < data.shape[1]][:n]
+    if not pick:
+        return "", float("nan")
+    p2p = np.median([np.ptp(data[:, t:t + span + 1], axis=1) for t in pick], axis=0)
+    k = int(np.argmax(p2p))
+    return names[k], float(p2p[k])
+
+
+ROWS = ({1}, {2, 3, 4}, {5, 6, 7}, {8}) #the 1-3-3-1 lead's levels
+
+
+def same_row(contact: int, other: int) -> bool:
+    """True when two contacts of a 1-3-3-1 lead are on one level (1; 2-3-4; 5-6-7; 8)"""
+    return any(contact in r and other in r for r in ROWS)
+
+
+def run_stage2(h5_path, cases_dir, crop_ms=None, commonavg: str = "all", skip_pairs: bool = True) -> dict:
+    """
+    One stage 2 recording (UH BrainVision, externalized leads) from its cleaned file to averaged and de-artifacted
+    waveforms, in memory: run_block's result for profile "stage2" (run_block calls this)
+    Per usable run (bv.label_bv), one segment named stim<contact> (stim<contact>_run<k> when a contact repeats):
+    1. the lead stream from the run's rest marker to 0.6 s after its last pulse; bad contacts (dnu_channels.csv for a
+       version 6 file) and the run's stim contact on the stimulated lead removed (her REF:57-90)
+    2. each contact detrended by her AIC polynomial (bv.aic_detrend); hers fits the whole recording, here the run's
+       stretch, which for a one-run file is nearly the same
+    3. re-referenced (rereference_stage2), 4. averaged (average_run), 5. de-artifacted (deartifact_run)
+    Returns run_block's dict: "segments" {stim<k>: {"counts", "saturated" ({}), "cleaned": {output: {"not_deartifacted":
+    {condition: Evoked}, "deartifacted": {...}, "status", "left_out", "peaks", "detrend"}}, "run" (run number, from 1),
+    "detrend_orders"}}; "block" adds stim_lead and "runs_left_out" (text); "measures" is empty: the stage 2 measure
+    window isn't chosen (PROFILES["stage2"]["measure_window_ms"] is REQUIRED). Status "partial" when no run's DBS
+    bipolar de-artifacted branch was made (no single, no template: reason says why)
+    Refused (status "refused", with the code): not a cleaned file (E112), another profile (E105, E111), not in the case
+    tables or settled (E106, E107), stim contacts not one per run (E108), not a 1-3-3-1 lead (E115), no usable lead
+    stream (E113), no pulses or no usable run (E202)
+    crop_ms is accepted for run_block's signature and not used (stage 2 has no post-processing crop)
+    """
+    import json
+    import pandas as pd
+    from preprocess_dbs import errors
+    from preprocess_dbs.pipeline import PROFILES
+    from preprocess_dbs.to_mne import to_mne
+    from preprocess_dbs.bv import aic_detrend, bv_condition_windows
+    out = {"status": "refused", "code": None, "reason": "", "block": {}, "segments": {}, "measures": pd.DataFrame(),
+           "run": {"profile": PROFILE, "crop_ms": crop_ms, "input_file": Path(h5_path).name,
+                   "settings": json.dumps(PROFILES[PROFILE], default=str, sort_keys=True), "input_clean_version": None}}
+    try:
+        front = stage2_front(h5_path, cases_dir, out["block"])
+        out["run"]["input_clean_version"] = front["clean_version"]
+        lab, fs, start = front["labels"], front["fs"], front["start"]
+        out["block"]["runs_left_out"] = "; ".join(f"run {r + 1}: {w}" for r, w in front["unusable"].items())
+        bad_names = front["bads"][0] if front["bads"] is not None else set()
+        seen = {}
+        for run in front["usable"]:
+            idx = np.flatnonzero(lab["runs"] == run)
+            contact = front["contacts"][run]
+            t1 = max(start, lab["times"][idx[0]] - RUN_PAD_S[0])
+            t2 = min(front["duration"], lab["times"][idx[-1]] + RUN_PAD_S[1])
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", message=".*(do-not-use|older than version 7|clean_dbs version 7).*")
+                raw = to_mne(h5_path, front["lead_stream"], t1, t2)
+            i0 = int((t1 - start) * fs)
+            stim = f"lead{front['stim_lead']}_c{contact}"
+            keep = [n for n in raw.ch_names if n.startswith("lead") and n != stim and n not in bad_names
+                    and n not in raw.info["bads"]]
+            lead_names = [n for n in raw.ch_names if n.startswith("lead")]
+            ttl = np.round((lab["times"][idx] - start) * fs).astype(int) - i0
+            loud, loud_v = loudest_contact(raw.get_data(picks=lead_names), lead_names, ttl,
+                                           [lab["labels"][i] for i in idx], fs)
+            if stim not in lead_names:
+                raise errors.StimContactsNotHandled(f"run {run + 1}: the stim contact {stim} isn't in the lead stream")
+            data, orders = aic_detrend(raw.get_data(picks=keep))
+            del raw
+            outputs = rereference_stage2(data, keep, front["stim_lead"], commonavg=commonavg)
+            del data
+            windows = bv_condition_windows(lab["times"][idx], [lab["labels"][i] for i in idx])
+            rest = (ttl[0], ttl[1]) if lab["labels"][idx[0]] == "rest" and len(idx) > 1 else None
+            name = f"stim{contact}" if contact not in seen else f"stim{contact}_run{run + 1}"
+            seen[contact] = True
+            segment = {"counts": {}, "saturated": {}, "cleaned": {}, "run": run + 1,
+                       "detrend_orders": dict(zip(keep, map(int, orders))), "loudest_contact": loud,
+                       "loudest_artifact_v": loud_v}
+            if loud and not (loud.startswith(f"lead{front['stim_lead']}_") and
+                             same_row(contact, int(loud.split("_c")[1]))):
+                errors.warn(errors.ChannelsLeftOut, f"run {run + 1}: the largest artifact is on {loud}, outside the "
+                            f"planned stim contact {stim}'s row (check the run order in blocks.csv)")
+            for output, (signal, names) in outputs.items():
+                if not len(names):
+                    continue
+                averages = average_run(signal, fs, ttl, windows, rest_samples=rest)
+                segment["counts"][output] = {c: (a["n_windows"], a["nave"]) for c, a in averages.items()}
+                cleaned = deartifact_run({c: a["data"] for c, a in averages.items()}, fs, out["block"].get("study_id", ""),
+                                         scale=1e-6, skip_pairs=skip_pairs)
+                nave = {c: a["nave"] for c, a in averages.items()}
+                segment["cleaned"][output] = {
+                    "not_deartifacted": {c: _evoked(a["data"], names, fs, c, a["nave"]) for c, a in averages.items()},
+                    "deartifacted": {c: _evoked(d, names, fs, c, nave[c]) for c, d in cleaned["data"].items()},
+                    "status": {"not_deartifacted": "ok",
+                               "deartifacted": cleaned["status"] if cleaned["status"] != "ok" or cleaned["data"]
+                               else "no condition could be de-artifacted"},
+                    "left_out": {"deartifacted": {c: {n: w for n in names} for c, w in cleaned["left_out"].items()}},
+                    "left_out_conditions": cleaned["left_out"],
+                    "shift": cleaned["shift"], "single": cleaned["single"], "delays": cleaned["delays"]}
+            out["segments"][name] = segment
+        #done only when every run of the file was usable and every run's DBS bipolar de-artifacted branch was made;
+        #the 20 and 25 ms pairs hers leaves out don't count against it
+        problems = [f"run {r + 1} not usable: {w}" for r, w in front["unusable"].items()]
+        notes = []
+        for name, seg in out["segments"].items():
+            bip = seg["cleaned"].get("dbs_bipolar", {})
+            status = bip.get("status", {}).get("deartifacted", "no DBS bipolar output")
+            if status != "ok":
+                problems.append(f"{name}: no de-artifacted branch ({status})")
+            failed = {c: w for c, w in bip.get("left_out_conditions", {}).items() if not w.startswith("uh3 pairs")}
+            problems += [f"{name} {c}: {w}" for c, w in failed.items()]
+            notes.append(f"{name}: run {seg['run']}, single {bip.get('single', '')}, template delays "
+                         f"{bip.get('delays', {})}, loudest artifact on {seg['loudest_contact']}, left out "
+                         f"{sorted(bip.get('left_out_conditions', {}))}")
+        out["block"]["segment_notes"] = "; ".join(notes)
+        if problems:
+            out.update(status="partial", reason="; ".join(problems))
+        else:
+            out["status"] = "done"
+    except errors.ErnaError as error:
+        out["code"], out["reason"], out["segments"] = error.code, str(error), {}
+    return out
+

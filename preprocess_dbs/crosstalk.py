@@ -346,7 +346,7 @@ def table_bads(cases_dir, study_id: str, stage: str, block: str) -> tuple:
     from preprocess_dbs import errors
     path = Path(cases_dir) / "dnu_channels.csv"
     if not path.is_file():
-        raise errors.NotInCaseTable(f"no dnu_channels.csv in {cases_dir}: a version 6 crosstalk file carries no "
+        raise errors.NotInCaseTable(f"no dnu_channels.csv in {cases_dir}: a version 6 file (crosstalk, stage 2) has no "
                                     "do-not-use flags, so they come from that table")
     table = pd.read_csv(path, dtype=str, keep_default_na=False)
     rows = table[(table["study_id"].str.strip().str.lower() == str(study_id).strip().lower())

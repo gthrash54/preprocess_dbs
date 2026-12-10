@@ -23,9 +23,7 @@ from preprocess_dbs.pipeline import _stage1_front, _text, block_labels, check_st
 CLEAN_VERSION = 7
 
 #the profiles whose path isn't written yet, and what each still needs (run/PIPELINE.md)
-_NOT_BUILT = {
-    "stage2": "its .dat gap labeller, its 12 pairs, its demean and its artifact step aren't written",
-}
+_NOT_BUILT = {}
 
 
 def file_kind(path) -> str:
@@ -75,7 +73,8 @@ CROSSTALK_OLDER_VERSION = 6
 def readable(path) -> bool:
     """
     True for a cleaned file this toolbox reads: clean_dbs version CLEAN_VERSION, or a version 6 UH stage 1 crosstalk
-    block (CROSSTALK_OLDER_VERSION). Everything else needs cleaning again (file_kind says what it is)
+    block or UH stage 2 recording (CROSSTALK_OLDER_VERSION: their copies on Box are version 6). Everything else needs
+    cleaning again (file_kind says what it is)
     """
     kind = file_kind(path)
     if kind == "cleaned":
@@ -88,8 +87,10 @@ def readable(path) -> bool:
         return False
     from preprocess_dbs.crosstalk import is_crosstalk_block
     facts = recording_facts(path)
-    return (str(facts.get("cohort", "")).lower() in ("uh", "synthetic") and facts.get("stage") == "stage1"
-            and is_crosstalk_block(facts.get("block", "")))
+    if str(facts.get("cohort", "")).lower() not in ("uh", "synthetic"):
+        return False
+    return facts.get("stage") == "stage2" or (facts.get("stage") == "stage1"
+                                               and is_crosstalk_block(facts.get("block", "")))
 
 
 def recording_facts(h5_path) -> dict:
@@ -240,6 +241,12 @@ def check_block(path, cases_dir=None) -> dict:
                 audit = front["audit"]
                 report["pulses"] = {"markers": audit["markers"], "probes": int(len(front["probes"])),
                                     "dropped": dict(front["dropped"]), "audit_lag_ms": audit["lag_ms"]}
+            elif profile == "stage2": #UH stage 2: the same front checks as stage2.run_stage2
+                from preprocess_dbs.stage2 import stage2_front
+                front = stage2_front(path, cases_dir, report["block"])
+                report["pulses"] = {"pulses": int(len(front["labels"]["times"])),
+                                    "runs": int(len(np.unique(front["labels"]["runs"]))),
+                                    "usable_runs": [r + 1 for r in front["usable"]]}
             elif profile == "crosstalk": #UH stage 1 crosstalk: the same front checks as crosstalk.run_crosstalk
                 from preprocess_dbs.crosstalk import crosstalk_front
                 front = crosstalk_front(path, cases_dir, report["block"])

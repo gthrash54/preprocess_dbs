@@ -15,7 +15,7 @@ from preprocess_dbs import crosstalk
 from preprocess_dbs.block_file import read_block
 from preprocess_dbs.check import _NOT_BUILT
 from preprocess_dbs.run import run_one
-from preprocess_dbs.testing import make_block, make_cortical_block, make_crosstalk_block
+from preprocess_dbs.testing import make_block, make_cortical_block, make_crosstalk_block, make_stage2_block
 
 coverage = pytest.importorskip("analyze_dbs.coverage")
 pytest.importorskip("analyze_dbs.erna") #the cortical and crosstalk paths measure with it
@@ -35,6 +35,7 @@ def made(tmp_path_factory):
         make_block(folder / "bv.h5", "brainvision", n_reps=4, n_bursts=1, noise_v=1e-7)
         make_cortical_block(folder / "cortical.h5", triplets=6)
         make_crosstalk_block(folder / "crosstalk.h5", XT_CONDITIONS, repeats=2)
+        make_stage2_block(folder / "stage2.h5", reps=1)
     return folder
 
 
@@ -47,12 +48,14 @@ def _file(made, source, folder, cohort, stage, subject, block):
     return path
 
 
-def _increment_cases(folder, subject, block):
+def _increment_cases(folder, subject, block, stage="stage1", contacts="2-3-4"):
     folder.mkdir(exist_ok=True)
-    pd.DataFrame([{"study_id": subject, "block": block, "stage": "stage1", "target": "STN", "leads_in_place": "1",
-                   "stim_contacts": "2-3-4", "status": "match"}]).to_csv(folder / "blocks.csv", index=False)
+    pd.DataFrame([{"study_id": subject, "block": block, "stage": stage, "target": "STN", "leads_in_place": "1",
+                   "stim_contacts": contacts, "status": "match"}]).to_csv(folder / "blocks.csv", index=False)
     pd.DataFrame([{"study_id": subject, "target1": "STN", "target2": "",
                    "lead_model": "medtronic_directional_8"}]).to_csv(folder / "cases.csv", index=False)
+    if stage == "stage2": #a version 6 file's do-not-use channels come from this table
+        pd.DataFrame(columns=["study_id", "stage", "block", "channel"]).to_csv(folder / "dnu_channels.csv", index=False)
     return folder
 
 
@@ -87,6 +90,9 @@ def test_each_family_ends_as_the_table_says(made, tmp_path, monkeypatch, family,
     elif "motif_disposition" in row:
         path = _file(made, "cortical.h5", tmp_path, cohort, "", subject, "run-1")
         cases = _motif_cases(tmp_path / "cases", subject, "run-1", row["motif_disposition"])
+    elif row["profile"] == "stage2": #the UH stage 2 protocol, one run on contact 2
+        path = _file(made, "stage2.h5", tmp_path, cohort, "stage2", subject, "contact2")
+        cases = _increment_cases(tmp_path / "cases", subject, "contact2", stage="stage2", contacts="2")
     elif row["stage"] == "stage1":
         path = _file(made, "tdt.h5", tmp_path, cohort, "stage1", subject, "increment1_depth1")
         cases = _increment_cases(tmp_path / "cases", subject, "increment1_depth1")
