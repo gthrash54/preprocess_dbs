@@ -184,3 +184,13 @@ def test_run_one_keeps_the_ecog_of_a_cortical_run(made, tmp_path):
     outputs = read_block(row["output"])["segments"]["M1"]["outputs"]
     assert set(outputs) == {"dbs_bipolar", "dbs_commonavg", "ecog_bipolar", "ecog_commonavg"}
     assert outputs["ecog_bipolar"]["not_deartifacted"]["status"] == "ok"
+
+
+def test_the_outputs_written_enter_the_fingerprint(monkeypatch):
+    from preprocess_dbs import run
+    facts = {"subject": "MOTIF1", "block": "run-synthetic"}
+    before = run.config_hash("cortical", None, None, facts)
+    other = run.config_hash("stage1", None, None, facts)
+    monkeypatch.setitem(run.WRITTEN_OUTPUTS, "cortical", ("dbs_bipolar",))
+    assert run.config_hash("cortical", None, None, facts) != before
+    assert run.config_hash("stage1", None, None, facts) == other

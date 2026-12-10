@@ -143,7 +143,8 @@ def config_hash(profile: str | None, crop_ms, cases_dir, facts: dict, input_path
     """
     A short fingerprint of everything that decides a block's output: the profile's settings, crop_ms, the pipeline's
     version and commit, the block file version, the clean_dbs version read, the block's rows in blocks.csv, cases.csv
-    motif_runs.csv and motif_run_table.csv, the cleaned file's own fingerprint (input_fingerprint) and check_block's verdict. A block file
+    motif_runs.csv and motif_run_table.csv, the cleaned file's own fingerprint (input_fingerprint), check_block's verdict
+    and, for a profile in WRITTEN_OUTPUTS, the outputs written. A block file
     stamped with another fingerprint is out of date (is_complete). Not covered: a re-clean that changes only the
     signal samples at the same clean_dbs version (use --force)
     Input: profile (None when none fits), crop_ms, cases_dir (or None), facts: check.recording_facts' dict ({} when
@@ -155,6 +156,8 @@ def config_hash(profile: str | None, crop_ms, cases_dir, facts: dict, input_path
              "crop_ms": crop_ms, "pipeline_version": _pipeline_version(), "block_file_version": BLOCK_FILE_VERSION,
              "clean_version": CLEAN_VERSION, "case_rows": _case_row_text(cases_dir, facts), "commit": commit,
              "input": input_fingerprint(input_path) if input_path is not None else "", "verdict": verdict}
+    if profile in WRITTEN_OUTPUTS: #only where the outputs aren't the default, so other block files keep their hashes
+        parts["outputs"] = WRITTEN_OUTPUTS[profile]
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
