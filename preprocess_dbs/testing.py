@@ -527,3 +527,42 @@ def make_crosstalk_block(path, conditions, repeats: int = 3, fs: float = 24414.0
         stim.create_dataset("source", data=np.array([b"PeA_" if v == b"A" else b"PeB_" for v in rows["voice"]],
                                                     dtype=object), dtype=h5py.string_dtype("ascii"))
     return {"fs": fs, "rows": rows, "weights": weights}
+
+
+def bv_stim_times(reps: int = 2, singles: bool = True, pair_isis=None, runs: int = 1, rest_s: float = 5.0,
+                  run_gap_s: float = 15.0, start_s: float = 1.0, fs: float = 50000.0) -> dict:
+    """
+    Pulse times of a made-up stage 2 recording, run as the lab's protocol runs (bv.py): per run a rest marker, rest_s
+    of rest, then reps times: a single (if singles), each pair ISI, a burst without probes, a burst with its 19 probes.
+    Gaps: 50 ms after a single and after a pair's test pulse, 7.7 ms inside a burst, 500 ms after a burst without probes,
+    25 ms from a burst with probes to its probes and between probes, 50 ms after the last probe
+    Returns: {"times" (s, on the fs grid), "labels" (bv.label_bv's names), "runs" (run number per pulse)}
+    """
+    from preprocess_dbs.bv import PAIR_ISIS_MS
+    pair_isis = tuple(x for x in PAIR_ISIS_MS if x != 16.0) if pair_isis is None else pair_isis
+    times, labels, runs_out = [], [], []
+    t = start_s
+    for run in range(runs):
+        def add(name, gap_ms):
+            nonlocal t
+            times.append(t)
+            labels.append(name)
+            runs_out.append(run)
+            t += gap_ms / 1000
+        add("rest", rest_s * 1000)
+        for _ in range(reps):
+            if singles:
+                add("single", 50.0)
+            for isi in pair_isis:
+                from preprocess_dbs.bv import isi_name
+                add(f"pair_isi{isi_name(isi)}_cond", isi)
+                add(f"pair_isi{isi_name(isi)}_test", 50.0)
+            for k in range(10):
+                add(f"burstNoProbe_{k + 1}", 7.7 if k < 9 else 500.0)
+            for k in range(10):
+                add(f"burstwProbe_{k + 1}", 7.7 if k < 9 else 25.0)
+            for k in range(19):
+                add(f"probe_{k + 1}", 25.0 if k < 18 else 50.0)
+        t += run_gap_s
+    times = np.round(np.array(times) * fs) / fs
+    return {"times": times, "labels": labels, "runs": np.array(runs_out)}
