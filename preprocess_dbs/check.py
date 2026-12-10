@@ -185,7 +185,9 @@ def check_block(path, cases_dir=None) -> dict:
             "saturated" and "gaps" (segment_block's flags inside the window)}, ...},
         "dropped_streams": {name: type} of the streams the steps don't read (stage 1 only),
         "rest": the rest window (t1, t2) or None (stage 1 only),
-        "warnings": the text of every warning the checks raised (unnamed pulse groups, odd pauses ...)
+        "warnings": the text of every warning the checks raised (unnamed pulse groups, odd pauses ...),
+        "suspect_contacts": suspect.suspect_contacts' list, for a recording found ready (absent otherwise; if the
+            check itself fails, "warnings_suspect" says why and the verdict stands)
     }
     The checks for a stage 1 block are run_block's own (pipeline._stage1_front), then the labels: a segment with no
     label is refused E202 and one with no single before its last pulse E502 here, before any signal is read, where
@@ -215,6 +217,11 @@ def check_block(path, cases_dir=None) -> dict:
                 raise errors.ProfileNotBuilt(f"the {profile} profile fits, but {_NOT_BUILT[profile]}")
             else:
                 _check_stage1(path, cases_dir, profile, report)
+            from preprocess_dbs.suspect import suspect_contacts
+            try: #flags only: they change nothing run_block does, and a failing check never changes the verdict
+                report["suspect_contacts"] = suspect_contacts(path)
+            except Exception as error: #noqa: BLE001
+                report["warnings_suspect"] = f"suspect check failed: {type(error).__name__}: {error}"
             report.update(status="ready")
         except errors.ErnaError as error:
             report.update(status="waiting" if isinstance(error, errors.ProfileNotBuilt) else "refused",
@@ -275,6 +282,11 @@ def describe(report: dict) -> str:
     if report["segments"]:
         rest = report["rest"]
         lines.append(f"  rest: {rest[0]:.2f}-{rest[1]:.2f} s" if rest else "  rest: none")
+    if report.get("suspect_contacts"):
+        from preprocess_dbs.suspect import flag_text
+        lines.append(f"  suspect contacts (flags only, nothing dropped): {flag_text(report['suspect_contacts'])}")
+    if report.get("warnings_suspect"):
+        lines.append(f"  {report['warnings_suspect']}")
     if report["status"] == "ready":
         lines.append("  READY: run_block can run it")
     else:

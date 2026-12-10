@@ -1381,6 +1381,19 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
 
 def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None = None) -> dict:
     """
+    One recording from its cleaned file to ERNA measures, in memory, under its profile (_run_block, or
+    cortical.run_cortical for "cortical"), then the suspect-contact flags (suspect.suspect_contacts) as one line in
+    result["block"]["suspect_contacts"] for a run that wasn't refused. The flags change no number
+    """
+    from preprocess_dbs.suspect import safe_flag_text
+    result = _run_block(h5_path, cases_dir, profile, crop_ms)
+    if result["status"] != "refused": #a failing check is reported in the text, never raised
+        result["block"]["suspect_contacts"] = safe_flag_text(h5_path)
+    return result
+
+
+def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None = None) -> dict:
+    """
     One stage 1 increment block from its cleaned file to ERNA measures, in memory: Sarah's preprocess, parse,
     deartifact and postprocess for each of its three stim contacts, then her ERNA parameters for her 7 pairs. Nothing
     is written (write_block comes later). Volts throughout: the measure table's RMS and amplitudes are in V, hers in mV.
