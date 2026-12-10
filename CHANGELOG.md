@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0 (crosstalk, cortical, stage 2)
+
 - Stage 2 path (UH BrainVision, externalized leads): `stage2.run_stage2` through `run_block` and `check_block`,
   profile "stage2" (no longer refused E114). Per usable run: the lead stream, stim and do-not-use contacts out, her
   AIC detrend, her 12 pairs on both leads plus her common average (`rereference_stage2`), her averaging and her

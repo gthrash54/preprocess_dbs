@@ -134,7 +134,7 @@ The labeling and window functions warn or stop with a clear message when they ca
 
 ## Where it stands
 
-Stage 1 (TDT increment blocks, uh) runs end to end, version 0.2.0 (see `CHANGELOG.md`):
+Version 0.3.0 (see `CHANGELOG.md`). Stage 1 (TDT increment blocks, uh) runs end to end:
 - `erna check` prints what a cleaned file is and whether it can run. `erna run` turns a cleaned block into one block
   file (or a coded reason), resumable over a manifest, and as a SLURM array (`scripts/erna_slurm.sh`, one block per
   task by default)
@@ -166,11 +166,27 @@ the do-not-use contacts. Run on all 13 crosstalk blocks: the 8 standard blocks d
 (both voices logged at every moment) and the uh3004/uh3005 burst-assay blocks refused (E119). Burst pulses whose epoch
 ends before 20 ms (every HF pulse but the last, and the LF interleaved ones) keep their waveform, but get no measures.
 
-Not built yet: stage 2 (BrainVision, externalized leads) and the other BrainVision cohorts (refused with a code).
+UH stage 2 recordings (BrainVision, externalized leads; profile "stage2"): pulses labeled from their timing
+(`bv.label_bv`: rest, single, sham single when the amplitudes are logged, pairs by the protocol's ISIs, bursts with
+and without probes, probes; runs split at gaps over 2 s; a run is used only if it passes the protocol checks in
+`bv.protocol_problems`), the lab's AIC polynomial detrend (the lab fits the whole recording; here each run's stretch
+is fitted), the lab's 12 bipolar pairs on each lead, kept when both contacts survive (stage 2 sign:
+`lead1_c2-lead1_c3` is c2 - c3), and a common average over every surviving contact of both leads, then the lab's
+stage 2 averaging and its 0.3 ms pair template artifact removal (`stage2.py`). One segment per usable run; each run's
+stim contact comes from `blocks.csv`, in time order for files of several runs (PROVISIONAL). A warning flags a run
+whose loudest artifact isn't in the stim contact's row; the contact from `blocks.csv` is kept. The uh3 pairs at 20 and 25 ms are
+left out of the de-artifacted branch, as the lab's code does. Run on all 73 copies: 41 done, 7 partial (6 have no
+single pulse, so no de-artifacted branch), 25 refused with a code (files of several runs with no `blocks.csv` row,
+uh3003's reversed run, uh3005's TDT runs, no pulses). No measures yet: the stage 2 measure window and z baseline
+aren't chosen.
+
+Not built yet: UG and the other BrainVision cohorts that have no profile above (refused with a code).
 
 ## Which recordings it works on
 
-- **uh, TDT:** pulse labels and epoch lengths work. The stimulator logs each group's count and period.
+- **uh, TDT (stage 1):** pulse labels and epoch lengths work. The stimulator logs each group's count and period.
 - **UG, BrainVision:** pulse labels come from the timing, since the markers don't carry a count.
 - **Crosstalk (two voices, uh stage 1):** the crosstalk profile (above) names one event per moment from the protocol; `classify_pulses` and `condition_windows` alone still refuse these tables.
-- **The other BrainVision cohorts:** not yet. Their labels need their own source (a condition column, TTL codes or timing), and some need marker fixes in clean_dbs first.
+- **UH stage 2, BrainVision:** the stage2 profile (above); labels from the pulse timing and the protocol.
+- **MOTIF and DLPFC, BrainVision:** the cortical profile (above).
+- **UG and the other BrainVision cohorts:** not yet. Their labels need their own source (a condition column, TTL codes or timing), and some need marker fixes in clean_dbs first.
