@@ -162,8 +162,9 @@ lead 1's contacts 2-3-4, voice B on lead 2's, the lab's uh3_crosstalk_noSwitch s
 doesn't run the sequence step for step; contacts 2-4 of both leads are left out; stage 1's epochs and averages, then
 the not-de-artifacted post-processing with both pulses of a pair kept; measures on every surviving ERNA pair, with
 `lead_fires`. Their only cleaned copies are clean_dbs version 6, read with the case folder's `dnu_channels.csv` for
-the do-not-use contacts. The 8 standard blocks are expected to run; uh3001 (both voices logged at every moment) and
-the uh3004/uh3005 burst-assay blocks are expected to be refused (E119). The real run on all 13 is XT4.
+the do-not-use contacts. Run on all 13 crosstalk blocks: the 8 standard blocks done (63 conditions each); uh3001
+(both voices logged at every moment) and the uh3004/uh3005 burst-assay blocks refused (E119). Burst pulses whose epoch
+ends before 20 ms (every HF pulse but the last, and the LF interleaved ones) keep their waveform, but get no measures.
 
 Not built yet: stage 2 (BrainVision, externalized leads) and the other BrainVision cohorts (refused with a code).
 
