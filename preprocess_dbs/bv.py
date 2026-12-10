@@ -331,11 +331,19 @@ def aic_detrend(data, max_order: int = MAX_DETREND_ORDER) -> tuple:
         if not np.isfinite(sq[ch]):
             continue
         best = None
-        for order in range(1, max_order + 1):
-            g, b = gram[:order + 1, :order + 1], rhs[ch, :order + 1]
-            c = np.linalg.solve(g, b)
-            rss = max(sq[ch] - 2 * c @ b + c @ g @ c, np.finfo(float).tiny)
-            aic = 2 * (order + 1) + n * np.log(rss / n)
+        fits = {order: np.linalg.solve(gram[:order + 1, :order + 1], rhs[ch, :order + 1])
+                for order in range(1, max_order + 1)}
+        #each order's RSS summed from its residuals, as hers (sum(detrended.^2)), not from the normal equations,
+        #whose subtraction loses digits when the fit is close
+        rss = dict.fromkeys(fits, 0.0)
+        for start in range(0, n, _CHUNK):
+            stop = min(n, start + _CHUNK)
+            v = _legendre(n, start, stop, max_order)
+            for order, c in fits.items():
+                r = x[ch, start:stop] - v[:, :order + 1] @ c
+                rss[order] += r @ r
+        for order, c in fits.items():
+            aic = 2 * (order + 1) + n * np.log(max(rss[order], np.finfo(float).tiny) / n)
             if best is None or aic < best[0]:
                 best = (aic, order, c)
         orders[ch] = best[1]
