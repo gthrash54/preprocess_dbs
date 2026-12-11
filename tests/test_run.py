@@ -307,3 +307,30 @@ def test_a_crash_keeps_the_warnings_raised_before_it(block, tmp_path, monkeypatc
     monkeypatch.setattr(run_module, "check_block", check_crashes)
     row = run_one(block, cases, out, force=True, code=CODE)
     assert (row["status"], row["warnings"]) == ("crashed", "W104")
+
+
+def test_a_version_6_block_reruns_when_its_do_not_use_rows_change(block, tmp_path):
+    #a version 6 file takes its do-not-use channels from dnu_channels.csv, so its study's rows are part of the
+    #configuration. A version 7 block has its own flags and never reads the table: its fingerprint doesn't move
+    from test_run_block import _dnu_table
+    six = tmp_path / "six.h5"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        make_block(six, clean_version=6)
+    cases = _dnu_table(_cases(tmp_path / "cases"))
+    first = run_one(six, cases, tmp_path / "out6", code=CODE)
+    target = tmp_path / "out6" / "synthetic" / "stage1" / "increment1_depth1.h5"
+    back = read_block(target)
+    assert first["status"] == "done" and "W104" not in first["warnings"]
+    assert back["provenance"]["input_clean_version"] == 6
+    assert run_one(six, cases, tmp_path / "out6", code=CODE)["status"] == "skipped"
+    assert run_one(block, cases, tmp_path / "out7", code=CODE)["status"] == "done"
+    #another channel for the block: the version 6 block runs again, without ecog_a5's pairs; the version 7 one is kept
+    _dnu_table(cases, rows=(("increment1_depth1", "ecog_a4"), ("increment1_depth1", "ecog_a5")))
+    again = run_one(six, cases, tmp_path / "out6", code=CODE)
+    assert again["status"] == "done" and run_one(block, cases, tmp_path / "out7", code=CODE)["status"] == "skipped"
+    #no row left for it: the run says so (W104) in the report and in the file
+    _dnu_table(cases, rows=(("increment1_depth2", "ecog_a4"),))
+    unlisted = run_one(six, cases, tmp_path / "out6", code=CODE)
+    assert unlisted["status"] == "done" and "W104" in unlisted["warnings"].split("; ")
+    assert "W104" in read_block(target)["provenance"]["warnings"]

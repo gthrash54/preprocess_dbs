@@ -115,7 +115,9 @@ def test_ecog_and_lead_in_one_stream_are_judged_apart(tmp_path):
 def test_a_failing_check_never_stops_a_run(tmp_path, monkeypatch):
     from preprocess_dbs import suspect
 
-    def boom(path):
+    def boom(path, do_not_use=None):
         raise MemoryError("made up")
     monkeypatch.setattr(suspect, "suspect_contacts", boom)
     assert suspect.safe_flag_text(tmp_path / "x.h5") == "suspect check failed: MemoryError: made up"
+    #reading the do-not-use table is part of the diagnostic: its failure is reported too (here: no file to read)
+    assert suspect.safe_flag_text(tmp_path / "x.h5", tmp_path).startswith("suspect check failed: ")

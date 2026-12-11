@@ -111,8 +111,9 @@ def _case_row_text(cases_dir, facts: dict) -> str:
                 str(facts.get("cohort", "")).lower() not in ("motif", "dlpfc"):
             continue #read only for cortical-stimulation runs, so other blocks' fingerprints don't depend on it
         if name == "dnu_channels.csv" and "crosstalk" not in str(facts.get("block", "")).lower() \
-                and facts.get("stage") != "stage2":
-            continue #read only by the crosstalk and stage 2 paths (version 6 files have no do-not-use flags)
+                and facts.get("stage") != "stage2" and facts.get("clean_version") == CLEAN_VERSION:
+            continue #read only for version 6 files, which have no do-not-use flags (always for the crosstalk and
+                     #stage 2 paths, as before, so their fingerprints stay)
         path = Path(cases_dir) / name
         if not path.is_file():
             rows[name] = "missing"

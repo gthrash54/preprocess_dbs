@@ -170,19 +170,29 @@ def test_a_version_6_file_without_a_row_warns_and_without_the_table_is_refused(v
     assert result["code"] == "E106" and "dnu_channels.csv" in result["reason"]
 
 
-def test_only_crosstalk_blocks_may_be_version_6(tmp_path):
+@pytest.mark.parametrize("version, cohort, stage, block, expected", [
+    (6, "uh", "stage1", "crosstalk", True),
+    (6, "uh", "stage1", "increment1_depth1", True),
+    (6, "UH", "stage2", "contact2", True),
+    (6, "synthetic", "stage1", "increment1_depth1", True),
+    (6, "uh", "", "increment1_depth1", False),
+    (6, "ug", "stage1", "increment1_depth1", False),
+    (6, "motif", "stage1", "run-1", False),
+    (5, "uh", "stage1", "increment1_depth1", False),
+    (8, "uh", "stage1", "increment1_depth1", False),
+    (7, "ug", "stage1", "increment1_depth1", True),
+])
+def test_only_uh_stage_1_and_2_files_may_be_version_6(tmp_path, version, cohort, stage, block, expected):
+    #the UH copies on Box are version 6; every other cohort, and every other version than 7, needs cleaning again
     from preprocess_dbs.check import readable
     import h5py
     path = tmp_path / "x.h5"
     with h5py.File(path, "w") as f:
-        f.attrs["clean_version"] = 6
+        f.attrs["clean_version"] = version
         info = f.create_group("info")
-        for key, value in (("block", "increment1_depth1"), ("cohort", "uh"), ("stage", "stage1"), ("subject", "uh9")):
+        for key, value in (("block", block), ("cohort", cohort), ("stage", stage), ("subject", "uh9")):
             info.attrs[key] = value
-    assert not readable(path)
-    with h5py.File(path, "a") as f:
-        f["info"].attrs["block"] = "crosstalk"
-    assert readable(path)
+    assert readable(path) is expected
 
 
 def test_trim_reference_and_detrend_name():
