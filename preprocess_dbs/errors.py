@@ -181,8 +181,9 @@ class NoProfile(ErnaError):
 
 
 class NotACleanedFile(ErnaError):
-    """The path isn't a cleaned clean_dbs version 7 file: missing, a raw TDT folder, a BrainVision or .mat file, an
-    HDF5 file without clean_dbs's version, or a cleaned file from another version (check.check_block)."""
+    """The path isn't a cleaned clean_dbs version 7 file (or a UH version 6 one: check.readable): missing, a raw TDT
+    folder, a BrainVision or .mat file, an HDF5 file without clean_dbs's version, or a cleaned file from another
+    version (check.check_block)."""
     code = "E112"
     next_step = "clean the recording with clean_dbs version 7 and pass its .h5 file"
 
@@ -270,9 +271,9 @@ class SaturatedChannels(ErnaWarning):
 
 
 class NoDoNotUseList(ErnaWarning):
-    """A crosstalk block cleaned with clean_dbs version 6 (no do-not-use flags in the file) that has no row in the case
-    folder's dnu_channels.csv: no channel is marked bad, because none is known, which isn't the same as none bad
-    (crosstalk.table_bads)."""
+    """A UH block cleaned with clean_dbs version 6 (no do-not-use flags in the file: an increment or crosstalk block,
+    or a stage 2 recording) that has no row in the case folder's dnu_channels.csv: no channel is marked bad, because
+    none is known, which isn't the same as none bad (crosstalk.table_bads)."""
     code = "W104"
     next_step = "check the lab's do-not-use sheet for this block, and add its row (even one naming no channel)"
 

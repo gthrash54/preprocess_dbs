@@ -111,8 +111,9 @@ def _case_row_text(cases_dir, facts: dict) -> str:
                 str(facts.get("cohort", "")).lower() not in ("motif", "dlpfc"):
             continue #read only for cortical-stimulation runs, so other blocks' fingerprints don't depend on it
         if name == "dnu_channels.csv" and "crosstalk" not in str(facts.get("block", "")).lower() \
-                and facts.get("stage") != "stage2":
-            continue #read only by the crosstalk and stage 2 paths (version 6 files have no do-not-use flags)
+                and facts.get("stage") != "stage2" and facts.get("clean_version") == CLEAN_VERSION:
+            continue #read only for version 6 files, which have no do-not-use flags (always for the crosstalk and
+                     #stage 2 paths, as before, so their fingerprints stay)
         path = Path(cases_dir) / name
         if not path.is_file():
             rows[name] = "missing"
@@ -251,7 +252,8 @@ def run_one(input_path, cases_dir, out_dir, crop_ms=None, force=False, code=None
             return row
         run = {"profile": profile or "", "crop_ms": crop_ms, "input_file": Path(input_path).name,
                "settings": json.dumps(PROFILES.get(profile, {}), default=str, sort_keys=True),
-               "input_clean_version": facts.get("clean_version") if report["kind"] == "cleaned" else None,
+               #facts are read only from a file check.readable passed: version 7, or a UH version 6 one
+               "input_clean_version": facts.get("clean_version") if facts else None,
                "config_hash": config, **code}
         if report["status"] == "ready":
             #the run repeats the check's steps, and their warnings: the run's alone, so none counts twice

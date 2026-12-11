@@ -271,3 +271,116 @@ def test_a_hand_fix_waits_behind_the_stim_contact_refusal(made_up, tmp_path, mon
     _use_table(monkeypatch, _hand_fixes(tmp_path / "hand_fixes.csv", "refuse"))
     path, _ = made_up
     assert run_block(path, _cases(tmp_path / "cases", stim_contacts="2-3"))["code"] == "E108"
+
+
+def _dnu_table(folder, rows=(("increment1_depth1", "ecog_a4"), ("increment1_depth1", "muscle_3"))):
+    #the case folder's dnu_channels.csv in clean_dbs's columns (the default rows are the made-up block's bads)
+    pd.DataFrame([{"study_id": "synthetic", "stage": "stage1", "block": b, "channel": c} for b, c in rows],
+                 columns=["study_id", "stage", "block", "channel"]).to_csv(folder / "dnu_channels.csv", index=False)
+    return folder
+
+
+@pytest.fixture(scope="module")
+def version_6(tmp_path_factory):
+    #the made-up block as a clean_dbs version 6 file: the same signal and pulses, no do-not-use flags in the file
+    path = tmp_path_factory.mktemp("block6") / "block.h5"
+    make_block(path, clean_version=6)
+    return path
+
+
+def _same_waveforms(a, b):
+    #two results' cleaned outputs: the same conditions, channels and samples in every segment, output and branch
+    assert set(a["segments"]) == set(b["segments"])
+    for stim, segment in a["segments"].items():
+        other = b["segments"][stim]
+        assert segment["counts"] == other["counts"] and set(segment["cleaned"]) == set(other["cleaned"])
+        for output, cleaned in segment["cleaned"].items():
+            assert cleaned["status"] == other["cleaned"][output]["status"]
+            for branch in ("deartifacted", "not_deartifacted"):
+                assert list(cleaned[branch]) == list(other["cleaned"][output][branch]), (stim, output, branch)
+                for condition, evoked in cleaned[branch].items():
+                    twin = other["cleaned"][output][branch][condition]
+                    assert evoked.ch_names == twin.ch_names, (stim, output, branch, condition)
+                    assert np.array_equal(evoked.data, twin.data, equal_nan=True), (stim, output, branch, condition)
+
+
+def test_a_version_6_block_gives_what_its_version_7_twin_gives(made_up, version_6, tmp_path):
+    #version 6 has no flags in the file. With the same channels in dnu_channels.csv (ecog_a4 and the third EMG input,
+    #the version 7 file's own flags) the run is the version 7 run: block record, measures and every waveform
+    _, seven = made_up
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        six = run_block(version_6, _dnu_table(_cases(tmp_path / "cases")))
+    messages = [str(w.message) for w in caught]
+    assert not any("no do-not-use flags" in m or "[W104]" in m for m in messages)
+    assert (six["status"], six["reason"]) == ("done", "")
+    assert (six["run"]["input_clean_version"], seven["run"]["input_clean_version"]) == (6, 7)
+    assert six["block"] == seven["block"] and "ecos/ecog_a4 flat [do not use]" in six["block"]["suspect_contacts"]
+    pd.testing.assert_frame_equal(six["measures"], seven["measures"])
+    _same_waveforms(six, seven)
+    ecog = six["segments"]["stim2"]["cleaned"]["ecog_bipolar"]["deartifacted"]["single"]
+    assert not any("ecog_a4" in name for name in ecog.ch_names)
+
+
+def test_a_version_6_block_without_a_row_warns_and_without_the_table_is_refused(version_6, tmp_path):
+    #no row for the block: nothing is known to be bad (W104), so ecog_a4 stays in. No table at all: refused (E106)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = run_block(version_6, _dnu_table(_cases(tmp_path / "a"), rows=(("increment1_depth2", "ecog_a4"),)))
+    messages = [str(w.message) for w in caught]
+    assert result["status"] == "done" and sum("[W104]" in m for m in messages) == 1
+    assert not any("no do-not-use flags" in m for m in messages)
+    ecog = result["segments"]["stim2"]["cleaned"]["ecog_bipolar"]["deartifacted"]["single"]
+    assert any("ecog_a4" in name for name in ecog.ch_names)
+    assert "ecos/ecog_a4 flat;" in result["block"]["suspect_contacts"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_block(version_6, _cases(tmp_path / "b"))
+    assert (result["status"], result["code"]) == ("refused", "E106") and "dnu_channels.csv" in result["reason"]
+
+
+@pytest.mark.parametrize("bad, code", [(5, "E303"), (4, None)])
+def test_a_version_6_block_counts_its_usable_contacts_from_the_table(version_6, tmp_path, bad, code):
+    #her 4-contact rule (preprocess.m:195-201) on a file without flags: the table's rows are the do-not-use contacts
+    rows = [("increment1_depth1" if k % 2 else "*", f"lead1_c{k}") for k in range(1, bad + 1)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_block(version_6, _dnu_table(_cases(tmp_path / "cases"), rows=rows))
+    if code:
+        assert (result["status"], result["code"]) == ("refused", code) and "3 contact(s) left" in result["reason"]
+    else:
+        assert result["status"] in ("done", "partial"), result["reason"]
+
+
+def test_check_block_reads_a_version_6_block_as_run_block_does(version_6, tmp_path):
+    from preprocess_dbs.check import check_block
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ready = check_block(version_6, _dnu_table(_cases(tmp_path / "a")))
+        refused = check_block(version_6, _cases(tmp_path / "b"))
+    assert (ready["status"], ready["kind"], ready["profile"]) == ("ready", "cleaned_other", "stage1")
+    assert [d["channel"] for d in ready["suspect_contacts"] if d["do_not_use"]] == ["ecog_a4"]
+    assert (refused["status"], refused["code"]) == ("refused", "E106")
+
+
+def test_a_version_6_block_marks_the_tables_channels_bad_in_every_segment(made_up, version_6, tmp_path, monkeypatch):
+    #what reaches preprocess_segment: each segment's lead/ECoG Raw and EMG Raw carry the same bad channels from the
+    #table (version 6) as from the file's own flags (version 7). The EMG isn't in the saved outputs, so only this sees it
+    from preprocess_dbs import pipeline
+    seen = []
+    real = pipeline.preprocess_segment
+
+    def spy(raw, segment, leads, emg=None):
+        seen.append((sorted(raw.info["bads"]), sorted(emg.info["bads"]) if emg is not None else None))
+        return real(raw, segment, leads, emg=emg)
+    monkeypatch.setattr(pipeline, "preprocess_segment", spy)
+    cases = _dnu_table(_cases(tmp_path / "cases"))
+    by_version = {}
+    for name, path in (("seven", made_up[0]), ("six", version_6)):
+        seen.clear()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            assert run_block(path, cases)["status"] == "done"
+        by_version[name] = list(seen)
+    assert by_version["six"] == by_version["seven"] and len(by_version["six"]) == 3
+    assert all("ecog_a4" in lfp and emg == ["emgg_3"] for lfp, emg in by_version["six"])

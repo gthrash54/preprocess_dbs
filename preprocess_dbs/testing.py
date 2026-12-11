@@ -123,7 +123,7 @@ def _add_pulses(data, fs, times, scales, weights, response_rows):
 
 
 def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: int = 3, noise_v: float = 0.0,
-               seed: int = 0, confirmed: bool = True, impedance_s=()) -> dict:
+               seed: int = 0, confirmed: bool = True, impedance_s=(), clean_version: int = 7) -> dict:
     """
     Writes a made-up block in the cleaned clean_dbs version 7 format and returns what is in it
     Input:
@@ -139,6 +139,8 @@ def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: in
     impedance_s: times in s of impedance checks, written one row per lfp channel as clean_dbs does, to
         /flags/impedance_ecos (TDT) or /flags/impedance_brainvision (default none: rest starts 1 s in). The first pulse
         is at 4.6 s, so any check leaves no room for rest
+    clean_version: 7 (do-not-use flags in the file: channel_dnu and dnu_list) or 6 (none, as the UH copies on Box:
+        the pipeline takes them from dnu_channels.csv, where the truth's "bads" would be ecog_a4 and muscle_3)
     Returns: the truth, a dict:
         "kind", "fs" (the lfp streams' rate), "lfp_streams" (stream names holding the leads), "leads_in_place" (1)
         "times", "labels": every pulse in stim-table order and its condition, in classify_pulses' names ("single",
@@ -222,7 +224,7 @@ def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: in
 
     path = Path(path)
     with h5py.File(path, "w") as f:
-        f.attrs["clean_version"] = 7
+        f.attrs["clean_version"] = clean_version
         info = f.create_group("info")
         for key, value in (("block", "increment1_depth1" if tdt else "run-synthetic"), ("cohort", "synthetic"),
                            ("stage", "stage1" if tdt else "stage2"), ("start", "2000-01-01T00:00:00.000000"),
@@ -246,13 +248,15 @@ def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: in
                              compression="gzip", compression_opts=1)
             names = [c[0] for c in channels]
             g.create_dataset("channels", data=np.arange(1, len(channels) + 1))
-            g.create_dataset("channel_dnu", data=np.array([1 if n in dnu_names else 0 for n in names], dtype=np.int8))
+            if clean_version >= 7: #version 7 brought the do-not-use flags
+                g.create_dataset("channel_dnu", data=np.array([1 if n in dnu_names else 0 for n in names], dtype=np.int8))
             if channels[0][1]: #TDT's emgg stream has no names or groups, only input numbers
                 g.create_dataset("channel_names", data=np.array(names, dtype="S"))
                 g.create_dataset("channel_group", data=np.array([c[1] for c in channels], dtype="S"))
                 g.create_dataset("channel_contact", data=np.array([c[2] for c in channels], dtype="S"))
-            g.attrs.update({"fs": rate, "type": stream_type, "units": "V", "start_time": 0.0, "dnu_list": "listed",
-                            "device": "synthetic"})
+            g.attrs.update({"fs": rate, "type": stream_type, "units": "V", "start_time": 0.0, "device": "synthetic"})
+            if clean_version >= 7:
+                g.attrs["dnu_list"] = "listed"
 
         if tdt:
             data, flat = lfp_block(ecog + leads, stim_runs)

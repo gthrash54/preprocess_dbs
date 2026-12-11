@@ -47,13 +47,36 @@ def _families(g, n):
     return np.array([order.index(k) for k in kinds])
 
 
-def suspect_contacts(h5_path, window_s=WINDOW_S, copy_ratio=COPY_RATIO, flat_zero_fraction=FLAT_ZERO_FRACTION) -> list:
+def listed_bads(h5_path, cases_dir):
+    """
+    The do-not-use lfp channels of a cleaned file that carries no flags of its own (clean_dbs version 6), from the case
+    folder's dnu_channels.csv (crosstalk.table_bads), for suspect_contacts' do_not_use
+    Input: h5_path: a cleaned clean_dbs file; cases_dir: the case-table folder, or None
+    Returns: a set of channel names as to_mne gives them (e.g. {"ecog_a4", "lead1_c3"}), or None for a version 7 file
+        (its own flags are read) or when no case folder was given
+    Raises errors.NotInCaseTable (E106) when the folder has no dnu_channels.csv
+    """
+    if cases_dir is None:
+        return None
+    #lazy: check imports this module
+    from preprocess_dbs.check import CLEAN_VERSION, recording_facts
+    from preprocess_dbs.crosstalk import table_bads
+    facts = recording_facts(h5_path)
+    if facts["clean_version"] == CLEAN_VERSION:
+        return None
+    return table_bads(cases_dir, facts["subject"], facts["stage"], facts["block"])[0]
+
+
+def suspect_contacts(h5_path, window_s=WINDOW_S, copy_ratio=COPY_RATIO, flat_zero_fraction=FLAT_ZERO_FRACTION,
+                     do_not_use=None) -> list:
     """
     The suspect channels of every lfp stream of a cleaned file
     Input:
     h5_path: a cleaned clean_dbs file
     window_s: seconds read from each stream's start (the whole stream if shorter)
     copy_ratio, flat_zero_fraction: the thresholds in the module docstring
+    do_not_use: channel names as to_mne gives them (listed_bads), read for a stream with no do-not-use flags of its
+        own (a version 6 file); None: such a stream marks none. A stream with flags keeps its own
     Returns: one dict per flagged channel, sorted by stream and channel: {"stream", "channel" (the stored name),
         "flag", "with" (the channels it copies, a list; [] otherwise), "ratio" (its smallest pair ratio over the
         median of its family's pairs; 0 for an exact copy; None otherwise), "do_not_use" (already flagged by clean_dbs)}
@@ -86,6 +109,10 @@ def suspect_contacts(h5_path, window_s=WINDOW_S, copy_ratio=COPY_RATIO, flat_zer
                 keep[max(0, k - pre - 1):max(0, k + post + 1)] = False
             names = _names(g)
             dnu = g["channel_dnu"][:] if "channel_dnu" in g else np.zeros(len(names), dtype=int)
+            if "channel_dnu" not in g and do_not_use:
+                #lazy: pipeline imports this module
+                from preprocess_dbs.pipeline import _stream_names
+                dnu = np.array([int(name in do_not_use) for name in _stream_names(g, stream)[0]])
             #float32 as stored, one channel at a time: a 28-channel TDT stream is about 110 MB of steps
             steps = np.empty((len(names), int(keep.sum())), dtype=np.float32)
             for k in range(len(names)):
@@ -133,10 +160,11 @@ def flag_text(flags: list) -> str:
     return "; ".join(parts)
 
 
-def safe_flag_text(h5_path) -> str:
+def safe_flag_text(h5_path, cases_dir=None) -> str:
     """flag_text(suspect_contacts(h5_path)), or "suspect check failed: <error>" if the check itself fails, so a
-    diagnostic never stops a run"""
+    diagnostic never stops a run. With a case folder, a version 6 file's [do not use] marks come from its
+    dnu_channels.csv (listed_bads)"""
     try:
-        return flag_text(suspect_contacts(h5_path))
+        return flag_text(suspect_contacts(h5_path, do_not_use=listed_bads(h5_path, cases_dir)))
     except Exception as error: #noqa: BLE001 - a diagnostic: any failure is reported, never raised
         return f"suspect check failed: {type(error).__name__}: {error}"

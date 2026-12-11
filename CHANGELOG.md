@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+Version 6 increment blocks (F3, 2026-12-11):
+- `check.readable` and the stage 1 path (`run_block`, `check_block`) read a clean_dbs version 6 UH stage 1 increment
+  block, as the crosstalk and stage 2 paths already did (the cleaned UH copies on Box are version 6; 6 to 7 changed no
+  signal and no pulse table). A version 6 file has no do-not-use flags, so the block's rows of the case folder's
+  `dnu_channels.csv` give them (`crosstalk.table_bads`): for the bad channels of every segment, and for her
+  fewer-than-4-contacts skip (E303). No `dnu_channels.csv`: refused E106. No row for the block: warning W104.
+  A version 7 file is read as before, from its own flags
+- The run's fingerprint takes the study's `dnu_channels.csv` rows for a version 6 increment block (a change to them
+  runs the block again); a version 7 increment block's fingerprint doesn't read the table, as before
+- `suspect.suspect_contacts(do_not_use=...)` and `suspect.listed_bads`: a version 6 file's suspect contacts carry the
+  `[do not use]` mark from the table, in `run_block` and `check_block`, for every UH profile
+- A refused version 6 block's file keeps its input version (`provenance.input_clean_version` 6; it was -1, for
+  crosstalk and stage 2 refusals too)
+- `check.CROSSTALK_OLDER_VERSION` is now `check.OLDER_VERSION`; `testing.make_block(clean_version=6)` writes the
+  made-up increment block without flags
+- Checked on uh3021 increment1_depth1, version 6 copy against version 7 copy: every dataset the two files share is
+  identical, the version 7 file's flags are the table's rows, and the two block files hold the same numbers
+
 Accuracy review (F2, 2026-12-10):
 - `clean_conditions`: de-artifacted conditions are trimmed on the single's peak after its own alignment shift (it was
   the peak before the shift); `deartifact_segment(return_shifts=True)` gives the shifts. Warning W503 for a row that

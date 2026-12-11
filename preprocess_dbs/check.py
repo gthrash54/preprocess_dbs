@@ -64,17 +64,18 @@ def file_kind(path) -> str:
     return "unknown"
 
 
-#the one older clean_dbs version read too, for UH stage 1 crosstalk blocks only: their only cleaned copies are version 6.
-#6 to 7 changed no signal; 7 added channel_dnu, built from _cases/dnu_channels.csv, which the crosstalk path applies
-#itself from the case folder's copy of that table (crosstalk.table_bads)
-CROSSTALK_OLDER_VERSION = 6
+#the one older clean_dbs version read too, for the UH cohort's stage 1 and stage 2 files: their cleaned copies on Box
+#are version 6. 6 to 7 changed no signal and no pulse table; 7 added channel_dnu, built from _cases/dnu_channels.csv,
+#which each UH path applies itself from the case folder's copy of that table (crosstalk.table_bads)
+OLDER_VERSION = 6
 
 
 def readable(path) -> bool:
     """
-    True for a cleaned file this toolbox reads: clean_dbs version CLEAN_VERSION, or a version 6 UH stage 1 crosstalk
-    block or UH stage 2 recording (CROSSTALK_OLDER_VERSION: their copies on Box are version 6). Everything else needs
-    cleaning again (file_kind says what it is)
+    True for a cleaned file this toolbox reads: clean_dbs version CLEAN_VERSION, or a version 6 UH stage 1 or stage 2
+    file (OLDER_VERSION: the UH copies on Box are version 6; an increment block, a crosstalk block or a stage 2
+    recording then takes its do-not-use channels from dnu_channels.csv). Everything else needs cleaning again
+    (file_kind says what it is)
     """
     kind = file_kind(path)
     if kind == "cleaned":
@@ -83,14 +84,12 @@ def readable(path) -> bool:
         return False
     with h5py.File(path, "r") as f:
         version = int(f.attrs["clean_version"])
-    if version != CROSSTALK_OLDER_VERSION:
+    if version != OLDER_VERSION:
         return False
-    from preprocess_dbs.crosstalk import is_crosstalk_block
     facts = recording_facts(path)
     if str(facts.get("cohort", "")).lower() not in ("uh", "synthetic"):
         return False
-    return facts.get("stage") == "stage2" or (facts.get("stage") == "stage1"
-                                               and is_crosstalk_block(facts.get("block", "")))
+    return facts.get("stage") in ("stage1", "stage2")
 
 
 def recording_facts(h5_path) -> dict:
@@ -266,9 +265,9 @@ def check_block(path, cases_dir=None) -> dict:
                 raise errors.ProfileNotBuilt(f"the {profile} profile fits, but {_NOT_BUILT[profile]}")
             else:
                 _check_stage1(path, cases_dir, profile, report)
-            from preprocess_dbs.suspect import suspect_contacts
+            from preprocess_dbs.suspect import listed_bads, suspect_contacts
             try: #flags only: they change nothing run_block does, and a failing check never changes the verdict
-                report["suspect_contacts"] = suspect_contacts(path)
+                report["suspect_contacts"] = suspect_contacts(path, do_not_use=listed_bads(path, cases_dir))
             except Exception as error: #noqa: BLE001
                 report["warnings_suspect"] = f"suspect check failed: {type(error).__name__}: {error}"
             report.update(status="ready")

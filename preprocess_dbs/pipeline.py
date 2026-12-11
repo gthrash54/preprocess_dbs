@@ -1466,13 +1466,17 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
         stim_lead), so a refusal still reports what was found
     Returns: (the parsed block name, the block's case row, the targets table, segment_block's layout). The layout gets
         "hand_dropped": {segment name: why}, the segments left out by hand as hers (blocks.hand_fix), {} for most blocks
+        "clean_version": the cleaned file's clean_dbs version (7, or 6: check.readable)
+        "bads": None for a version 7 file (its do-not-use flags are in the file); for a version 6 file, which has
+            none, crosstalk.table_bads' tuple from the case folder's dnu_channels.csv (lfp names, EMG inputs, listed)
     Raises the coded errors run_block lists (E105 to E120), FileNotFoundError for a missing case table
+    Warns NoDoNotUseList (W104) for a version 6 block with no row in dnu_channels.csv: its bad channels aren't known
     """
     #the same questions check_block asks first: a cleaned file, and the profile its cohort, stage and pulses choose
-    from preprocess_dbs.check import file_kind, recording_facts, choose_profile, read_motif_runs, KIND_REASONS
-    kind = file_kind(h5_path)
-    if kind != "cleaned":
-        raise errors.NotACleanedFile(f"{Path(h5_path).name}: {KIND_REASONS[kind]}")
+    from preprocess_dbs.check import (CLEAN_VERSION, file_kind, readable, recording_facts, choose_profile,
+                                      read_motif_runs, KIND_REASONS)
+    if not readable(h5_path):
+        raise errors.NotACleanedFile(f"{Path(h5_path).name}: {KIND_REASONS[file_kind(h5_path)]}")
     facts = recording_facts(h5_path)
     study_id, block_name, stage = facts["subject"], facts["block"], facts["stage"]
     block.update(study_id=study_id, block=block_name, stage=stage)
@@ -1516,6 +1520,16 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
         raise errors.BlockNotLaidOut(str(error)) from error
     block["stim_lead"] = f"lead{layout['stim_lead']}"
     layout["hand_dropped"] = {}
+    #a version 6 file has no do-not-use flags: the block's rows of dnu_channels.csv give them (a version 7 file's own
+    #flags came from the same table, by the same match: clean_dbs dnu.py)
+    layout["clean_version"], layout["bads"] = facts["clean_version"], None
+    if facts["clean_version"] != CLEAN_VERSION:
+        #lazy: crosstalk imports this module
+        from preprocess_dbs.crosstalk import table_bads
+        layout["bads"] = table_bads(cases_dir, study_id, stage, block_name)
+        if not layout["bads"][2]:
+            errors.warn(errors.NoDoNotUseList, f"{study_id} {block_name} isn't in dnu_channels.csv, so its bad channels "
+                        "aren't known")
     #before the window check, and no signal is read for a dropped segment. segment_block has already split the whole
     #block, and block_labels labels every pulse, so a problem in a dropped segment's pulses can still refuse the block
     if fix is not None and fix["fix"] == "drop_segments":
@@ -1534,6 +1548,8 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
         standard, _ = _stream_names(g, lfp[0])
         start, fs, n = float(g.attrs.get("start_time", 0.0)), float(g.attrs["fs"]), g["data"].shape[1]
         dnu = g["channel_dnu"][:] if "channel_dnu" in g else np.zeros(len(standard), dtype=np.int8)
+    if layout["bads"] is not None: #version 6: the table's names are to_mne's, as standard is
+        dnu = np.array([1 if name in layout["bads"][0] else 0 for name in standard], dtype=np.int8)
     missing = [f"{lead}_c{k}" for lead in layout["leads"] for k in range(1, 9) if f"{lead}_c{k}" not in standard]
     if missing:
         raise errors.UnusableStream(f"stream {lfp[0]} lacks lead contacts {missing}")
@@ -1567,7 +1583,7 @@ def run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | None
     from preprocess_dbs.suspect import safe_flag_text
     result = _run_block(h5_path, cases_dir, profile, crop_ms)
     if result["status"] != "refused": #a failing check is reported in the text, never raised
-        result["block"]["suspect_contacts"] = safe_flag_text(h5_path)
+        result["block"]["suspect_contacts"] = safe_flag_text(h5_path, cases_dir)
     return result
 
 
@@ -1587,7 +1603,10 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
         - a block name that isn't an increment run, or carries a do-not-use mark (E109)
         - a block segment_block can't lay out from its own data, e.g. fewer or more than 2 cable moves (E110)
         - a segment with no single-pulse average (E502), or a lead with no usable pair (E302)
-        - a path that isn't a cleaned clean_dbs version 7 file, missing included (E112)
+        - a path that isn't a cleaned clean_dbs version 7 file (or a UH version 6 one: check.readable), missing
+          included (E112)
+        - a version 6 file when the case folder has no dnu_channels.csv (E106): its do-not-use channels come from
+          that table (crosstalk.table_bads), with warning W104 if the block has no row there
         - a file no profile fits (E111), or that fits another profile than the one asked for (E105)
         - a stream that can't be used as stored: not in volts, too low a sample rate, odd lead groups, a lead stream
           missing contacts of a lead in place, more than one lead stream (E113)
@@ -1597,8 +1616,8 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
     Anything else (a missing case table, a bug) raises.
 
     Input:
-    h5_path: a cleaned stage 1 file from clean_dbs (version 7), e.g. .../uh3021/stage1/increment1_depth1.h5. Its info
-        attributes give the study (subject), block and stage
+    h5_path: a cleaned stage 1 file from clean_dbs (version 7, or 6 as the UH copies on Box are), e.g.
+        .../uh3021/stage1/increment1_depth1.h5. Its info attributes give the study (subject), block and stage
     cases_dir: the folder holding the case tables blocks.csv (study_id, block, stage, leads_in_place, stim_contacts,
         status) and cases.csv (study_id, target1, target2), as clean_dbs writes them
     profile: a PROFILES name; "stage1" runs here, "cortical" in cortical.run_cortical, "crosstalk" in
@@ -1656,8 +1675,8 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
         name, row, targets, layout = _stage1_front(h5_path, cases_dir, profile, out["block"])
         #the targets ride along, so the merge can label each lead's rows without the case tables
         out["block"].update(target1=targets.iloc[0]["target1"], target2=targets.iloc[0]["target2"])
-        from preprocess_dbs.check import CLEAN_VERSION #lazy: check imports this module
-        out["run"]["input_clean_version"] = CLEAN_VERSION #_stage1_front checked it
+        from preprocess_dbs.crosstalk import _mark_bads #lazy: crosstalk imports this module
+        out["run"]["input_clean_version"], bads = layout["clean_version"], layout["bads"] #_stage1_front read them
         study_id, block_name, stim_lead = out["block"]["study_id"], out["block"]["block"], out["block"]["stim_lead"]
         times, labels = block_labels(h5_path, profile)
         lfp = [s for s, kind in layout["streams"].items() if kind == "lfp"]
@@ -1667,14 +1686,23 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
         for segment_name, why in layout["hand_dropped"].items(): #a hand-coded choice of hers: the block is partial
             problems.append(f"{segment_name}: left out by hand, as hers: {why}")
         for segment_name, segment in layout["segments"].items():
-            raw = drop_absent_lead(to_mne(h5_path, lfp[0], segment["t1"], segment["t2"], confirmed_only=confirmed_only),
-                                   layout["absent_channels"])
-            emg = None
-            if emg_streams:
-                try:
-                    emg = to_mne(h5_path, emg_streams[0], segment["t1"], segment["t2"], confirmed_only=confirmed_only)
-                except ValueError as error: #EMG isn't measured: a short EMG stream mustn't stop the DBS
-                    errors.warn(errors.NoUsableEmg, f"{segment_name}: {error}")
+            with warnings.catch_warnings():
+                #a version 6 file: to_mne's "no do-not-use flags" warning is answered by the table (table_bads)
+                if bads is not None:
+                    warnings.filterwarnings("ignore", message=".*no do-not-use flags.*")
+                raw = to_mne(h5_path, lfp[0], segment["t1"], segment["t2"], confirmed_only=confirmed_only)
+                if bads is not None:
+                    _mark_bads(raw, bads[0], "lfp")
+                raw = drop_absent_lead(raw, layout["absent_channels"])
+                emg = None
+                if emg_streams:
+                    try:
+                        emg = to_mne(h5_path, emg_streams[0], segment["t1"], segment["t2"],
+                                     confirmed_only=confirmed_only)
+                        if bads is not None:
+                            _mark_bads(emg, bads[1], "emg")
+                    except ValueError as error: #EMG isn't measured: a short EMG stream mustn't stop the DBS
+                        errors.warn(errors.NoUsableEmg, f"{segment_name}: {error}")
             outputs = preprocess_segment(raw, segment, layout["leads"], emg=emg)
             averaged = average_conditions(outputs, segment, times, labels, study_id, profile)
             if "single" not in averaged["averages"]["dbs_bipolar"]:

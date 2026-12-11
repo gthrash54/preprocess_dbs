@@ -143,6 +143,9 @@ Version 0.3.0 (see `CHANGELOG.md`). Stage 1 (TDT increment blocks, uh) runs end 
 - each condition's epochs averaged the lab's way, the refractory-template artifact removal, and post-processing
   (trim, crop, demean, detrend choice, adaptive Savitzky-Golay, median baseline) for both artifact branches. Block
   files hold the DBS bipolar waveforms by default
+- a cleaned file from clean_dbs version 7, or version 6 for the UH cohort (the cleaned UH copies on Box are version
+  6). Version 6 files carry no do-not-use flags, so each UH path takes them from the case folder's
+  `dnu_channels.csv` and warns (W104) when the block has no row there
 - `postprocess.filter_rest`, the lab's rest-window filters, as a function. Filtered rest isn't written to block files
   yet
 - compared with the lab's saved uh3021 outputs, outside this repo: given the lab's epoch arithmetic and start sample,
