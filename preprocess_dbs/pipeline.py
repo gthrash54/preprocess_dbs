@@ -28,7 +28,7 @@ from preprocess_dbs.rereference import ecog_rereference
 from preprocess_dbs.rereference import ecog_common_average
 from preprocess_dbs.emg import downsample_emg
 from preprocess_dbs import errors
-from preprocess_dbs.blocks import parse_block_name
+from preprocess_dbs.blocks import parse_block_name, hand_fix
 from preprocess_dbs.to_mne import to_mne
 
 
@@ -1464,8 +1464,9 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
     against the profile, the block name, the case tables, the streams, and segment_block's layout
     Input: as run_block; block is a dict filled in as the facts are read (study_id, block, stage, depth, increment,
         stim_lead), so a refusal still reports what was found
-    Returns: (the parsed block name, the block's case row, the targets table, segment_block's layout)
-    Raises the coded errors run_block lists (E105 to E113), FileNotFoundError for a missing case table
+    Returns: (the parsed block name, the block's case row, the targets table, segment_block's layout). The layout gets
+        "hand_dropped": {segment name: why}, the segments left out by hand as hers (blocks.hand_fix), {} for most blocks
+    Raises the coded errors run_block lists (E105 to E120), FileNotFoundError for a missing case table
     """
     #the same questions check_block asks first: a cleaned file, and the profile its cohort, stage and pulses choose
     from preprocess_dbs.check import file_kind, recording_facts, choose_profile, read_motif_runs, KIND_REASONS
@@ -1492,6 +1493,11 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
     if row["stim_contacts"] != "2-3-4":
         raise errors.StimContactsNotHandled(f"{study_id} {block_name}: stim contacts "
                                             f"{row['stim_contacts'] or 'blank'!r} in the block table")
+    #her hand-coded choices for this block (blocks.hand_fix): a cut by row number or a skip is refused until her rows
+    #are checked on the real block; stim contacts she takes from a retake are dropped once the block is laid out
+    fix = hand_fix(study_id, block_name)
+    if fix is not None and fix["fix"] == "refuse":
+        raise errors.HandFixNotBuilt(f"{study_id} {block_name}: {fix['note']} ({fix['her_lines']})")
     #the pairs are written for one contact layout; the study's lead model must have it
     model = row["lead_model"].strip()
     block["lead_model"] = model
@@ -1509,6 +1515,13 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
     except ValueError as error: #the block's own data: too few cable moves, no pulse table ...
         raise errors.BlockNotLaidOut(str(error)) from error
     block["stim_lead"] = f"lead{layout['stim_lead']}"
+    layout["hand_dropped"] = {}
+    #before the window check, and no signal is read for a dropped segment. segment_block has already split the whole
+    #block, and block_labels labels every pulse, so a problem in a dropped segment's pulses can still refuse the block
+    if fix is not None and fix["fix"] == "drop_segments":
+        for seg_name in fix["segments"]:
+            if layout["segments"].pop(seg_name, None) is not None:
+                layout["hand_dropped"][seg_name] = f"{fix['note']} ({fix['her_lines']})"
     #run_block loads one lfp stream for the leads: it must hold every contact of the leads in place, and every
     #segment's window must lie inside it. A rig with the leads on separate streams (the switching headstage of
     #uh3002 and uh3003) waits for its overrides (unit U8)
@@ -1568,6 +1581,9 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
         - a block missing from the case tables, or listed twice, or a study without a target for a lead in place (E106)
         - a block whose case-table status isn't "match" (E107): "sheet_only" and "conflict" rows wait for a rule
         - stim contacts other than 2-3-4 in the block table (E108), until the overrides are written
+        - a block whose events her code cuts by row number, or that her code skips (E120, tables/hand_fixes.csv), until
+          her rows are checked on the real block (unit U9). A block whose stim contacts she takes partly from a retake
+          (the same table, fix "drop_segments") runs without those segments and comes back partial
         - a block name that isn't an increment run, or carries a do-not-use mark (E109)
         - a block segment_block can't lay out from its own data, e.g. fewer or more than 2 cable moves (E110)
         - a segment with no single-pulse average (E502), or a lead with no usable pair (E302)
@@ -1648,6 +1664,8 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
         emg_streams = [s for s, kind in layout["streams"].items() if kind == "emg"]
         confirmed_only = _confirmed_only(profile) #the same pulse rows as segment_block and block_labels count
         signal_rows, problems = [], []
+        for segment_name, why in layout["hand_dropped"].items(): #a hand-coded choice of hers: the block is partial
+            problems.append(f"{segment_name}: left out by hand, as hers: {why}")
         for segment_name, segment in layout["segments"].items():
             raw = drop_absent_lead(to_mne(h5_path, lfp[0], segment["t1"], segment["t2"], confirmed_only=confirmed_only),
                                    layout["absent_channels"])

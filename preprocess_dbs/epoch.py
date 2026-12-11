@@ -230,7 +230,9 @@ def average_condition(epochs):
     3. subtract, per channel, the mean of samples round(0.004*fs) to round(0.006*fs) counted from the epoch start
        (the lab's 1-based inclusive MATLAB range, so [start-1:end] here). That's about 2-4 ms after the pulse, which may
        overlap the response itself (open question Q6); copied from the lab for now
-    Returns: the evoked response as a numpy array, channels x time (same channel order as epochs)
+    Returns: the evoked response as a numpy array, channels x time (same channel order as epochs). All NaN when the
+        epochs end before the baseline window does: her MATLAB index would run past the epoch and stop, and a slice here
+        would quietly take part of the window, so the caller leaves the condition out (W402)
     """
     data = epochs.get_data()
     demeaned_time = data - data.mean(axis=2, keepdims=True)
@@ -238,6 +240,8 @@ def average_condition(epochs):
     fs = epochs.info["sfreq"]
     start = round(0.004*fs)-1
     end = round(0.006*fs)
+    if mean_over_epochs.shape[1] < end:
+        return np.full_like(mean_over_epochs, np.nan)
     window = slice(start,end)
     baseline = mean_over_epochs[:,window].mean(axis=1, keepdims=True)
     evoked = mean_over_epochs - baseline

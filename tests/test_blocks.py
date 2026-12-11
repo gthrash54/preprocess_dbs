@@ -64,3 +64,75 @@ def test_every_increment_row_in_the_block_table(cases_dir):
         if parsed["retake"] is None and not parsed["dnu"] and parsed["note"] is None:
             assert row["block"].lower().replace("_", "") == f"increment{parsed['increment']}depth{parsed['depth']}"
     assert increments > 0
+
+
+#--- her hand-coded block choices (blocks.hand_fix, tables/hand_fixes.csv) ---
+
+import csv
+from preprocess_dbs.blocks import hand_fix, HAND_FIXES
+
+_FIX_HEADER = ["study_id", "block", "fix", "segments", "her_lines", "note"]
+
+
+def _fix_table(path, rows):
+    with open(path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(_FIX_HEADER)
+        writer.writerows(rows)
+    return path
+
+
+def test_the_shipped_hand_fix_table_reads():
+    with open(HAND_FIXES, newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 23
+    for row in rows:
+        #every row is an increment block name without a do-not-use mark: her listing drops names containing dnu
+        parsed = parse_block_name(row["block"])
+        assert parsed is not None and not parsed["dnu"], row["block"]
+        assert hand_fix(row["study_id"], row["block"]) is not None
+    fix = hand_fix("uh3004", "increment1_depth6")
+    assert (fix["fix"], fix["segments"], fix["her_lines"]) == ("drop_segments", ["stim4"], "preprocess.m:268-270")
+    assert hand_fix("uh3015", "increment1_depth6")["segments"] == []
+    assert hand_fix("uh3021", "increment1_depth1") is None
+    #a study's other blocks aren't caught by a listed one: the match is on the whole name
+    assert hand_fix("uh3004", "increment1_depth6_v2") is None
+
+
+def test_hand_fix_reads_a_given_table(tmp_path):
+    table = _fix_table(tmp_path / "t.csv", [["s1", "increment1_depth2", "drop_segments", "stim3;stim4", "x.m:1", "n"]])
+    assert hand_fix("s1", "increment1_depth2", path=table)["segments"] == ["stim3", "stim4"]
+    assert hand_fix("s1", "increment1_depth1", path=table) is None
+
+
+@pytest.mark.parametrize("rows, words", [
+    ([["s1", "increment1_depth1", "trim", "", "x.m:1", "n"]], "breaks the format"),
+    ([["s1", "increment1_depth1", "refuse", "stim4", "x.m:1", "n"]], "breaks the format"),
+    ([["s1", "increment1_depth1", "drop_segments", "", "x.m:1", "n"]], "breaks the format"),
+    ([["s1", "increment1_depth1", "drop_segments", "stim5", "x.m:1", "n"]], "breaks the format"),
+    ([["s1", "increment1_depth1", "refuse", "", "", "n"]], "breaks the format"),
+    ([["s1", "increment1_depth1", "refuse", "", "x.m:1", " "]], "breaks the format"),
+    ([["s1", "increment1_depth1", "refuse", "", "x.m:1", "n"], ["s1", "increment1_depth1", "refuse", "", "x.m:2", "m"]],
+     "twice"),
+])
+def test_a_broken_hand_fix_table_raises(tmp_path, rows, words):
+    #a broken row anywhere stops every lookup, not just the broken block's
+    table = _fix_table(tmp_path / "t.csv", rows)
+    with pytest.raises(ValueError, match=words):
+        hand_fix("someone_else", "increment1_depth9", path=table)
+
+
+def test_a_hand_fix_table_with_other_columns_raises(tmp_path):
+    table = tmp_path / "t.csv"
+    table.write_text("study_id,block,fix\ns1,increment1_depth1,refuse\n")
+    with pytest.raises(ValueError, match="columns"):
+        hand_fix("s1", "increment1_depth1", path=table)
+
+
+def test_every_hand_fix_block_is_in_the_block_table(cases_dir):
+    #the names were translated from her folder index e; each has to be a block the lab's table lists
+    with open(cases_dir / "blocks.csv", newline="") as f:
+        listed = {(r["study_id"], r["block"]) for r in csv.DictReader(f)}
+    with open(HAND_FIXES, newline="") as f:
+        missing = [(r["study_id"], r["block"]) for r in csv.DictReader(f) if (r["study_id"], r["block"]) not in listed]
+    assert missing == []

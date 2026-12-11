@@ -242,6 +242,15 @@ class NotCrosstalkProtocol(ErnaError):
                  "burst-assay blocks from their own parameter file")
 
 
+class HandFixNotBuilt(ErnaError):
+    """Sarah's code cuts this block's events by row number, stops its pulse walk at a row, or skips the block
+    (tables/hand_fixes.csv, fix "refuse"): run unpatched, it could keep pulses, or a block, she left out
+    (pipeline._stage1_front)."""
+    code = "E120"
+    next_step = ("wait for unit U9: it checks her cut on the real block (her row numbers against this block's pulse "
+                 "table) and copies it. A block she skips stays refused. The reason names her lines")
+
+
 class RestNotUsable(ErnaWarning):
     """The block's rest window can't be placed: an impedance check logged outside the recording, so where its after
     effect ends isn't known (segment.rest_window)."""

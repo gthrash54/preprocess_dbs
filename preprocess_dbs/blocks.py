@@ -1,5 +1,8 @@
-"""Reads what a stage 1 block's name says: which lead's increment run, which depth, a retake, a do-not-use mark."""
+"""Reads what a stage 1 block's name says: which lead's increment run, which depth, a retake, a do-not-use mark; and
+Sarah's hand-coded choices for single blocks (tables/hand_fixes.csv)."""
+import csv
 import re
+from pathlib import Path
 from preprocess_dbs import errors
 
 #increment<k>, an optional "_", depth<n>, then anything after a "_". re.IGNORECASE: the table has both "_DNU" and
@@ -60,3 +63,62 @@ def parse_block_name(name: str) -> dict | None:
             note.append(part)
     return {"increment": increment, "depth": depth, "depth_label": f"depth{depth}", "retake": retake, "dnu": dnu,
             "note": "_".join(note) or None, "name": name}
+
+
+HAND_FIXES = Path(__file__).parent / "tables" / "hand_fixes.csv"
+_FIX_COLUMNS = ["study_id", "block", "fix", "segments", "her_lines", "note"]
+_SEGMENTS = {"stim2", "stim3", "stim4"}
+
+
+def hand_fix(study_id: str, block: str, path=HAND_FIXES) -> dict | None:
+    """
+    Sarah's hand-coded choice for one stage 1 increment block, from tables/hand_fixes.csv, or None when the table has
+    no row for it (it lists only the blocks her code treats by hand in a way run_block wouldn't on its own).
+    Her code picks these blocks by their position in the folder listing (preprocess.m:13-66 and 255-357, the index e;
+    parse.m:169-172 for uh3006); the table names them by block, read from her listing rule: the subject's folders
+    whose names contain increment1 (or increment2) and not dnu, in name order (erp_analysis_dashboard_TDT.m:73-78,
+    120-125). Her own notes confirm the order where they name the block (uh3014's e==6 is depth4_v2, uh3015's e==7 is
+    depth6).
+    Input:
+    study_id, block: as in the block table, e.g. "uh3004", "increment1_depth6"
+    path: the table (the package's by default)
+    Returns: None, or {"study_id", "block", "fix", "segments", "her_lines", "note"} with "segments" a list:
+        fix "refuse": her code cuts events by row number, stops its pulse walk at a row (uh3006), or skips the block.
+            run_block refuses it (E120) until her cut is checked against the block's pulse table and copied (unit U9 in
+            PIPELINE.md); a skipped block stays refused. segments is []
+        fix "drop_segments": she keeps only some of the block's stim contacts (the others come from a retake block, or,
+            for uh3004 increment1_depth4, weren't recorded by her note).
+            run_block leaves the listed segments ("stim3", "stim4") out and reports the block partial with the note.
+            Rows for blocks the block table doesn't list as 2-3-4 wait behind E108 until the stim-contact overrides
+            (units U7 and U8)
+    Raises ValueError for a broken table (a missing column, an unknown fix, a refuse row with segments, a
+        drop_segments row without them or with a segment other than stim2/3/4, a row with no note or her_lines, a
+        block listed twice): the table ships with the package, so that's a bug, not a refusal
+    Example: hand_fix("uh3004", "increment1_depth6") gives fix "drop_segments", segments ["stim4"] (Synapse crashed
+        midway through stim4; her stim4 comes from increment1_depth6_v2)
+    Not run on real data: the copies here hold none of these blocks (only uh3021's increment run)
+    """
+    with open(path, newline="") as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames != _FIX_COLUMNS:
+            raise ValueError(f"{path} has columns {reader.fieldnames}, not {_FIX_COLUMNS}")
+        rows = list(reader)
+    seen, found = set(), None
+    for row in rows:
+        key = (row["study_id"], row["block"])
+        if key in seen:
+            raise ValueError(f"{path} lists {key[0]} {key[1]} twice")
+        seen.add(key)
+        segments = [s for s in row["segments"].split(";") if s]
+        if row["fix"] == "refuse":
+            ok = not segments
+        elif row["fix"] == "drop_segments":
+            ok = bool(segments) and set(segments) <= _SEGMENTS
+        else:
+            ok = False
+        if not ok or not row["note"].strip() or not row["her_lines"].strip():
+            raise ValueError(f"{path}: the row for {key[0]} {key[1]} breaks the format (fix {row['fix']!r}, segments "
+                             f"{row['segments']!r}, a note and her_lines are needed)")
+        if key == (study_id, block):
+            found = dict(row, segments=segments)
+    return found

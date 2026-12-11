@@ -139,6 +139,7 @@ def choose_profile(facts: dict, motif_runs=None) -> str:
         - a uh file's stage is neither stage1 nor stage2, or a stage1 file's pulse table has no group size on some row
           (a BrainVision table: the stage 1 labeller and the cable-move split read the group size), or one of its
           streams was recorded on BrainVision (stage 1 is the TDT rig)
+        - a uh stage2 file with a stream recorded on another device than BrainVision (a stage 2 block on the TDT rig)
         - a MOTIF or DLPFC run isn't listed once in motif_runs.csv, or is listed as something other than "candidate
           stimulation" (a baseline or a withheld run), or motif_runs.csv wasn't given
         - any other cohort: UG, BPP, PP and the rest have no profile yet
@@ -158,6 +159,13 @@ def choose_profile(facts: dict, motif_runs=None) -> str:
             from preprocess_dbs.crosstalk import is_crosstalk_block
             return "crosstalk" if is_crosstalk_block(facts.get("block", "")) else "stage1"
         if stage == "stage2":
+            #stage 2 is the externalized leads on BrainVision; a stage 2 block taken on the TDT rig (streams on its
+            #ecogdbs and emg devices) has no path yet. "synthetic" is testing.make_block's device
+            other = sorted(n for n, s in facts.get("streams", {}).items()
+                           if s.get("device", "") not in ("brainvision", "synthetic", ""))
+            if other:
+                raise errors.NoProfile(f"{where} says stage2, but stream(s) {other} weren't recorded on BrainVision: "
+                                       "the stage 2 steps are for the BrainVision recordings of the externalized leads")
             return "stage2"
         raise errors.NoProfile(f"{where}: a {cohort} file with stage {stage or 'blank'!r}, not stage1 or stage2")
     if cohort in ("motif", "dlpfc"):
