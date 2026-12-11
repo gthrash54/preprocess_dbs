@@ -9,7 +9,7 @@ Accuracy review (F2, 2026-12-10):
 - Each lead and ECoG strip is trimmed and cropped on its own, as her postprocess.m:424-465 (a shorter lead's rows end
   in NaN); a location too short to trim is left out alone
 - `postprocess.state_window`: every Savitzky-Golay window is odd (her order + 2 minimum could leave 4 at 10-25 kHz,
-  half a sample late in scipy)
+  half a sample early in scipy)
 
 ## 0.3.0 (crosstalk, cortical, stage 2)
 

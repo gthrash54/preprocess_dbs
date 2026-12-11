@@ -573,8 +573,9 @@ def test_state_window_is_at_least_order_plus_2_and_odd():
 
 
 def test_an_even_window_would_delay_the_stretch():
-    #why: scipy runs an even Savitzky-Golay window but fits around a point half a sample off the middle, so a 300 Hz
-    #wave at 10 kHz comes out half a sample off through window 4, and on time through window 5
+    #why: scipy runs an even Savitzky-Golay window but fits around the point half a sample after the one it writes,
+    #so a 300 Hz wave at 10 kHz comes out half a sample early through window 4 (a ramp n gives n + 0.5), and on time
+    #through window 5
     from scipy.signal import savgol_filter
     fs = 10000
     t = np.arange(400) / fs
@@ -582,7 +583,8 @@ def test_an_even_window_would_delay_the_stretch():
     def lag(y):
         k = np.exp(-2j * np.pi * 300 * t[50:-50])
         return np.angle(np.sum(y[50:-50] * k) / np.sum(x[50:-50] * k)) / (2 * np.pi * 300) * fs
-    assert abs(lag(savgol_filter(x, 4, 2, mode="interp"))) == pytest.approx(0.5, abs=0.01)
+    assert lag(savgol_filter(x, 4, 2, mode="interp")) == pytest.approx(0.5, abs=0.01) #a phase lead: early
+    assert savgol_filter(np.arange(30.0), 4, 2, mode="interp")[10] == pytest.approx(10.5)
     assert lag(savgol_filter(x, 5, 2, mode="interp")) == pytest.approx(0, abs=1e-6)
 
 
