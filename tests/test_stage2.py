@@ -179,3 +179,12 @@ def test_singles_and_bursts_take_no_npeak_delay_and_no_peak_leaves_the_pair_out(
     assert quiet["template"] is None and "no peak" in quiet["why"][0.3]
     with pytest.raises(stage2.NoArtifactPeak):
         stage2.deartifact_condition(np.zeros((1, 2651)), tpl, FS, single=single, isi_ms=2.0, scale=1.0)
+
+
+def test_every_deartifact_step_defaults_to_volts():
+    #preprocess_dbs works in volts: deartifact_run defaulted to uV (scale 1.0), so a direct call on volt averages found
+    #no 1500 uV peak (Carbon r7#3); run_stage2 passes 1e-6 itself
+    import inspect
+    defaults = {f.__name__: inspect.signature(f).parameters["scale"].default
+                for f in (stage2.deartifact_run, stage2.make_template, stage2.deartifact_condition)}
+    assert set(defaults.values()) == {1e-6}, defaults
