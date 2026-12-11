@@ -325,7 +325,7 @@ def test_a_version_6_block_reruns_when_its_do_not_use_rows_change(block, tmp_pat
     assert back["provenance"]["input_clean_version"] == 6
     assert run_one(six, cases, tmp_path / "out6", code=CODE)["status"] == "skipped"
     assert run_one(block, cases, tmp_path / "out7", code=CODE)["status"] == "done"
-    #another channel for the block: the version 6 block runs again, without ecog_a5's pairs; the version 7 one is kept
+    #another channel for the block: the version 6 block runs again; the version 7 one is kept
     _dnu_table(cases, rows=(("increment1_depth1", "ecog_a4"), ("increment1_depth1", "ecog_a5")))
     again = run_one(six, cases, tmp_path / "out6", code=CODE)
     assert again["status"] == "done" and run_one(block, cases, tmp_path / "out7", code=CODE)["status"] == "skipped"
@@ -334,3 +334,8 @@ def test_a_version_6_block_reruns_when_its_do_not_use_rows_change(block, tmp_pat
     unlisted = run_one(six, cases, tmp_path / "out6", code=CODE)
     assert unlisted["status"] == "done" and "W104" in unlisted["warnings"].split("; ")
     assert "W104" in read_block(target)["provenance"]["warnings"]
+    #a refusal keeps the input's version too: here no table at all (E106)
+    (cases / "dnu_channels.csv").unlink()
+    refused = run_one(six, cases, tmp_path / "out6", code=CODE)
+    assert (refused["status"], refused["code"]) == ("refused", "E106")
+    assert read_block(target)["provenance"]["input_clean_version"] == 6

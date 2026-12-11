@@ -361,3 +361,26 @@ def test_check_block_reads_a_version_6_block_as_run_block_does(version_6, tmp_pa
     assert (ready["status"], ready["kind"], ready["profile"]) == ("ready", "cleaned_other", "stage1")
     assert [d["channel"] for d in ready["suspect_contacts"] if d["do_not_use"]] == ["ecog_a4"]
     assert (refused["status"], refused["code"]) == ("refused", "E106")
+
+
+def test_a_version_6_block_marks_the_tables_channels_bad_in_every_segment(made_up, version_6, tmp_path, monkeypatch):
+    #what reaches preprocess_segment: each segment's lead/ECoG Raw and EMG Raw carry the same bad channels from the
+    #table (version 6) as from the file's own flags (version 7). The EMG isn't in the saved outputs, so only this sees it
+    from preprocess_dbs import pipeline
+    seen = []
+    real = pipeline.preprocess_segment
+
+    def spy(raw, segment, leads, emg=None):
+        seen.append((sorted(raw.info["bads"]), sorted(emg.info["bads"]) if emg is not None else None))
+        return real(raw, segment, leads, emg=emg)
+    monkeypatch.setattr(pipeline, "preprocess_segment", spy)
+    cases = _dnu_table(_cases(tmp_path / "cases"))
+    by_version = {}
+    for name, path in (("seven", made_up[0]), ("six", version_6)):
+        seen.clear()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            assert run_block(path, cases)["status"] == "done"
+        by_version[name] = list(seen)
+    assert by_version["six"] == by_version["seven"] and len(by_version["six"]) == 3
+    assert all("ecog_a4" in lfp and emg == ["emgg_3"] for lfp, emg in by_version["six"])

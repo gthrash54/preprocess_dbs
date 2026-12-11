@@ -336,7 +336,9 @@ def table_bads(cases_dir, study_id: str, stage: str, block: str) -> tuple:
     """
     The block's do-not-use channels from the case folder's dnu_channels.csv, matched as clean_dbs matches them when it
     writes channel_dnu (clean_dbs dnu.py): study ID without case, the block or "*" (a session-wide row), the stage or a
-    blank one. Used for version 6 files, which have no channel_dnu (check.OLDER_VERSION)
+    blank one. Used for version 6 files, which have no channel_dnu (check.OLDER_VERSION). Two things it forgives that
+    clean_dbs doesn't: spaces around a channel name, and a muscle number with leading zeros (muscle_03 is input 3).
+    clean_dbs writes neither (dnu.dnu_rows), so on its own table the two rules flag the same channels
     Returns: (lfp channel names, e.g. {"ecog_a1", "lead1_c3"}; EMG inputs, e.g. {4} for muscle_4; listed: True when
         the block has any row, even one naming no channel)
     Raises errors.NotInCaseTable (E106) when the folder has no dnu_channels.csv

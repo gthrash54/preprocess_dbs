@@ -252,7 +252,8 @@ def run_one(input_path, cases_dir, out_dir, crop_ms=None, force=False, code=None
             return row
         run = {"profile": profile or "", "crop_ms": crop_ms, "input_file": Path(input_path).name,
                "settings": json.dumps(PROFILES.get(profile, {}), default=str, sort_keys=True),
-               "input_clean_version": facts.get("clean_version") if report["kind"] == "cleaned" else None,
+               #facts are read only from a file check.readable passed: version 7, or a UH version 6 one
+               "input_clean_version": facts.get("clean_version") if facts else None,
                "config_hash": config, **code}
         if report["status"] == "ready":
             #the run repeats the check's steps, and their warnings: the run's alone, so none counts twice
