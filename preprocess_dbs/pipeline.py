@@ -1634,7 +1634,7 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
             for branch in setting(profile, "measure_branches"):
                 if cleaned["dbs_bipolar"]["status"][branch] != "ok":
                     problems.append(f"{segment_name} {branch}: {cleaned['dbs_bipolar']['status'][branch]}")
-                elif cleaned["dbs_bipolar"]["dropped"].get(branch):
+                if cleaned["dbs_bipolar"]["dropped"].get(branch): #also when the branch failed: says why each went
                     problems.append(f"{segment_name} {branch}: left out " + "; ".join(
                         f"{c} ({why})" for c, why in sorted(cleaned["dbs_bipolar"]["dropped"][branch].items())))
                 for condition, evoked in (cleaned["dbs_bipolar"][branch] or {}).items():
