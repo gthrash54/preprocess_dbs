@@ -1066,21 +1066,52 @@ def _left_out_rows(averages: dict, names: list) -> dict:
     return {channel: "; ".join(why) for channel, why in reasons.items()}
 
 
-def _finish_condition(data, peaks, fs, condition, types, deartifacted, crop_ms):
+def _location(channel: str) -> str:
+    """
+    The lead or ECoG strip a channel comes from, read from its name: "lead1" for lead1_c4-lead1_c3 or lead1_c3-avg,
+    "ecog_a" for ecog_a2-ecog_a1 or ecog_a2-avg. "" for a name of neither kind (those rows stay one group)
+    """
+    match = re.match(r"(lead\d+)_|(ecog_[a-z]+?)\d", channel)
+    return (match.group(1) or match.group(2)) if match else ""
+
+
+def _without_nan_tail(signal, times):
+    """
+    One row without the NaN tail _finish_condition gives a lead or strip that ends earlier than another, so it is
+    measured over its own samples, as hers. A row that is NaN throughout (left out, with its reason) stays as it is
+    """
+    finite = np.flatnonzero(np.isfinite(signal))
+    if len(finite) == 0:
+        return signal, times
+    return signal[:finite[-1] + 1], times[:finite[-1] + 1]
+
+
+def _finish_condition(data, peaks, fs, condition, types, deartifacted, crop_ms, groups=None):
     """
     postprocess.postprocess_condition, one channel at a time inside a guard: a channel postprocess_channel refuses
     (e.g. flat after the trim) becomes a NaN row with its reason instead of stopping the condition.
+    groups: one label per row (e.g. _location's lead or strip), or None for one group. Each group is trimmed and cropped
+        on its own, as Sarah's postprocess.m:424-465 cuts each location's channels (one lead, one ECoG strip, one
+        reference scheme) to that location's shortest, and her crop counts back from that location's end. Rows of a
+        group that comes out shorter than the longest end in NaN (a NaN tail)
     Returns: finished (channels x samples), choices (one per row, None for a NaN row), reasons {row index: reason}
     Raises ValueError from trim_to_artifact or crop_and_demean, which concern the whole condition
     """
-    cropped = crop_and_demean(trim_to_artifact(data, peaks, fs), fs, crop_ms)
-    finished = np.full_like(cropped, np.nan)
-    choices, reasons = [None] * len(cropped), {}
-    for row in range(len(cropped)):
-        try:
-            finished[row], choices[row] = postprocess_channel(cropped[row], fs, condition, types[row], deartifacted)
-        except ValueError as error:
-            reasons[row] = str(error)
+    peaks = np.asarray(peaks, dtype=float)
+    groups = [""] * len(data) if groups is None else list(groups)
+    pieces = []
+    for group in dict.fromkeys(groups): #each group once, in order of first appearance
+        rows = [i for i, g in enumerate(groups) if g == group]
+        pieces.append((rows, crop_and_demean(trim_to_artifact(data[rows], peaks[rows], fs), fs, crop_ms)))
+    finished = np.full((len(data), max(piece.shape[1] for _, piece in pieces)), np.nan)
+    choices, reasons = [None] * len(data), {}
+    for rows, piece in pieces:
+        for k, row in enumerate(rows):
+            try:
+                finished[row, :piece.shape[1]], choices[row] = postprocess_channel(piece[k], fs, condition,
+                                                                                   types[row], deartifacted)
+            except ValueError as error:
+                reasons[row] = str(error)
     return finished, choices, reasons
 
 
@@ -1110,8 +1141,11 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
         "deartifacted": {condition: Evoked}, or None when the branch couldn't run,
         "not_deartifacted": {condition: Evoked},
             each Evoked holds every DBS and ECoG row of averages (left-out rows are NaN), time 0 at the rounded
-            artifact peak (tmin = -round(2 ms), -98 samples), nave and comment as the average's,
-        "peaks": {branch: {condition: one peak per row}}, the trim peaks used (NaN for a left-out row),
+            artifact peak (tmin = -round(2 ms), -98 samples), nave and comment as the average's. Each lead and each
+            ECoG strip is trimmed and cropped on its own (hers, postprocess.m:424-465), so the rows of one that ends
+            earlier than another end in NaN,
+        "peaks": {branch: {condition: one peak per row}}, the trim peaks used (NaN for a left-out row). De-artifacted:
+            the single's peak after its alignment shift, for every condition,
         "detrend": {branch: {condition: [choice per row]}}: "none", "linear", "quadratic", or None for a NaN row,
         "left_out": {branch: {condition: {channel: reason}}}, every NaN row and why,
         "status": {branch: "ok", or why the branch didn't run or gave nothing (every condition or row left out)}
@@ -1126,8 +1160,8 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
     Differences from Sarah's code:
         - a channel that is NaN or flat in any condition is a NaN row in every condition, with its reason. Hers has no
           check: NaN spreads or the run stops
-        - de-artifacted conditions are trimmed on the single pulse's peaks (hers: each condition's own, measured
-          before it was moved; notes_for_walker.md, post-processing)
+        - de-artifacted conditions are trimmed on the single pulse's peaks after the single was moved onto the
+          template (hers: each condition's own, measured before it was moved; notes_for_walker.md, post-processing)
     """
     if setting(profile, "artifact") != "refractory_template":
         raise errors.WrongProfile(f"clean_conditions runs the refractory template only, and profile {profile!r} sets "
@@ -1186,7 +1220,11 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
     #each branch's cleaned rows and their own peaks; a missing refractory pair stops only the de-artifacted branch
     branches = {}
     try:
-        branches["deartifacted"] = deartifact_segment(kept, fs, blank=setting(profile, "blank_template"), gaps=gaps)
+        templated, measured, shifts = deartifact_segment(kept, fs, blank=setting(profile, "blank_template"),
+                                                         gaps=gaps, return_shifts=True)
+        #every condition was moved onto the template, the single too (by its own small shift, more with her blanking,
+        #which can move the template's peak). So the point they all share is the single's peak after its shift
+        branches["deartifacted"] = (templated, {"single": measured["single"] + shifts["single"]})
     except errors.RefractoryPairCount as error:
         out["status"]["deartifacted"] = str(error)
     branches["not_deartifacted"] = raw_conditions(kept, gaps, fs)
@@ -1208,7 +1246,8 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
                 trim = measured["single" if deartifacted else condition]
             try:
                 finished, choices, reasons = _finish_condition(evoked.data, trim, fs, condition,
-                                                               [types[i] for i in keep], deartifacted, crop_ms)
+                                                               [types[i] for i in keep], deartifacted, crop_ms,
+                                                               groups=[_location(names[i]) for i in keep])
             except ValueError as error:
                 errors.warn(errors.ConditionLeftOut, f"{branch} {condition}: {error}")
                 continue
@@ -1571,10 +1610,11 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
                     problems.append(f"{segment_name} {branch}: {cleaned['dbs_bipolar']['status'][branch]}")
                 for condition, evoked in (cleaned["dbs_bipolar"][branch] or {}).items():
                     for channel, signal in zip(evoked.ch_names, evoked.data):
+                        signal, times_ms = _without_nan_tail(signal, evoked.times * 1000)
                         signal_rows.append({"study_id": study_id, "block": block_name, "depth": name["depth_label"],
                                             "stim_contact": segment_name, "stim_lead": stim_lead, "branch": branch,
                                             "condition": condition, "channel": channel, "_signal": signal,
-                                            "_times_ms": evoked.times * 1000, "_fs": evoked.info["sfreq"]})
+                                            "_times_ms": times_ms, "_fs": evoked.info["sfreq"]})
     except errors.ErnaError as error:
         #a refusal keeps no partial output: segments done before the refusal are dropped with the rest
         out["code"], out["reason"], out["segments"] = error.code, str(error), {}

@@ -172,6 +172,67 @@ def test_given_peaks_trim_their_condition(made_up, cleaned):
             clean_conditions(averages, gaps, FS, peaks={"single": np.where(np.arange(len(later)) == 2, bad, later)})
 
 
+def test_deartifacted_trim_is_the_singles_peak_after_its_shift(made_up, monkeypatch):
+    #every condition, the single too, is moved onto the template, so the shared point is the single's peak plus its
+    #own shift (review 2026-12-10: it was the peak before the shift). A single shift of 1.3 samples, added here, has
+    #to reach every de-artifacted condition's trim peak; the not-de-artifacted branch moves nothing and keeps its own
+    import preprocess_dbs.pipeline as pipeline
+    from preprocess_dbs.deartifact import deartifact_segment
+    averages, _, gaps = made_up
+    measured = {}
+
+    def moved_single(*args, **kwargs):
+        cleaned, peaks, shifts = deartifact_segment(*args, **kwargs)
+        shifts["single"] = shifts["single"] + 1.3
+        measured.update(peaks=peaks["single"], shifts=shifts["single"])
+        return cleaned, peaks, shifts
+    monkeypatch.setattr(pipeline, "deartifact_segment", moved_single)
+    out = clean_conditions(averages, gaps, FS)
+    for condition in out["deartifacted"]:
+        assert np.allclose(out["peaks"]["deartifacted"][condition], measured["peaks"] + measured["shifts"])
+    _, raw_peaks = raw_conditions(averages, gaps, FS)
+    assert np.allclose(out["peaks"]["not_deartifacted"]["single"], raw_peaks["single"])
+
+
+def test_return_shifts_is_opt_in(made_up):
+    from preprocess_dbs.deartifact import deartifact_segment
+    averages, _, gaps = made_up
+    assert len(deartifact_segment(averages, FS, gaps=gaps)) == 2
+    cleaned, peaks, shifts = deartifact_segment(averages, FS, gaps=gaps, return_shifts=True)
+    assert set(shifts) == set(peaks) == set(cleaned)
+    assert all(len(shifts[c]) == len(peaks[c]) for c in peaks)
+
+
+def test_each_ecog_strip_is_trimmed_on_its_own(made_up):
+    #hers (postprocess.m:424-465) cuts each location's channels to that location's shortest. Strip p trimmed 3
+    #samples later than strip a: strip a keeps its full length, strip p is 3 samples shorter and ends in 3 NaN, and
+    #each strip's rows are exactly what the strip alone gives (nothing about one strip changes the other)
+    _, ecog, gaps = made_up
+    names = ecog["single"].ch_names
+    strip_p = np.array([name.startswith("ecog_p") for name in names])
+    assert strip_p.any() and not strip_p.all()
+    peaks = {condition: np.where(strip_p, 23.0, 20.0) for condition in ecog}
+    both = clean_conditions(ecog, gaps, FS, peaks=peaks)
+    for strip, rows in (("a", ~strip_p), ("p", strip_p)):
+        alone_names = [n for n, r in zip(names, rows) if r]
+        alone = clean_conditions({c: e.copy().pick(alone_names) for c, e in ecog.items()}, gaps, FS,
+                                 peaks={c: v[rows] for c, v in peaks.items()})
+        for branch in BRANCHES:
+            for condition, evoked in both[branch].items():
+                x = evoked.copy().pick(alone_names).data
+                y = alone[branch][condition].data
+                n = y.shape[1]
+                assert np.array_equal(x[:, :n], y), (strip, branch, condition)
+                assert np.isnan(x[:, n:]).all()
+                assert x.shape[1] - n == (3 if strip == "p" else 0), (strip, branch, condition)
+
+
+def test_location_names():
+    from preprocess_dbs.pipeline import _location
+    assert [_location(n) for n in ("lead1_c4-lead1_c3", "lead2_c567-lead2_c1", "lead1_c3-avg", "ecog_a2-ecog_a1",
+                                   "ecog_p6-avg", "emg1")] == ["lead1", "lead2", "lead1", "ecog_a", "ecog_p", ""]
+
+
 def test_conditions_that_cant_be_trimmed_or_aligned_are_left_out(made_up):
     averages, _, gaps = made_up
     #a peak past the epoch's end: burst_1 can't keep 2 ms before it

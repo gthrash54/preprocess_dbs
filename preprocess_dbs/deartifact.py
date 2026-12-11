@@ -185,7 +185,7 @@ def subtract_template(data,template, fs, single=None, gap_s=None):
     data[:,:n] = data[:,:n] - template[:,:n]
     return data, np.array(shifts), np.array(peaks)
 
-def deartifact_segment(averages, fs, blank=True, *, gaps):
+def deartifact_segment(averages, fs, blank=True, *, gaps, return_shifts=False):
     """
     Removes the stim artifact from every condition in one stim segment (e.g. stim2), leaving the brain response.
     Sarah's deartifact.m for one segment.
@@ -210,12 +210,19 @@ def deartifact_segment(averages, fs, blank=True, *, gaps):
         which holds the logged period rounded to 0.01 ms and can be a sample off at 50 kHz (a 0.36 ms pair named
         paired_0.4 is 20 samples, not 18). Sarah's code uses the measured isi of the condition's first pair
         (deartifact.m:148-150)
+    return_shifts: False (default) returns (cleaned, peaks). True returns (cleaned, peaks, shifts), with each
+        condition's alignment shifts. A condition's peak + its shift is where its artifact peak sits after it was
+        moved onto the template, i.e. the template's peak: the point every condition is aligned to. pipeline's
+        clean_conditions trims on the single's (peaks["single"] + shifts["single"])
     Returns:
     cleaned: {condition: MNE Evoked} with the artifact removed, DBS and ECoG channels only. Same start time (-2 ms),
         pulse count (nave) and name (comment) as the input. Pairs are shorter by their gap, and their time 0 is the
         second pulse
     peaks: {condition: array}, each channel's artifact peak position in Sarah's window (samples from the window start,
-        counted from 0; Sarah's artifact_peak_frame counts from 1). Postprocess uses these to trim
+        counted from 0; Sarah's artifact_peak_frame counts from 1), measured BEFORE the condition was moved onto the
+        template, as hers
+    shifts (only with return_shifts=True): {condition: array}, each channel's alignment shift in samples
+        (subtract_template's), positive = the data was moved later
     Raises errors.RefractoryPairCount (E501) if there isn't exactly one refractory pair, errors.EpochStartMismatch
         (E401) if an average doesn't start 2 ms before its pulse at fs (every window here counts from there), KeyError
         if a pair has no gap in gaps, errors.BadPairGap (E503) for a gap that isn't finite or is under one sample
@@ -253,15 +260,19 @@ def deartifact_segment(averages, fs, blank=True, *, gaps):
     info = mne.pick_info(averages["single"].info,picks)
     cleaned = {} #{condition: cleaned Evoked}
     peaks = {} #{condition: each channel's artifact peak in Sarah's window}, for postprocess's trim later
+    shifts = {} #{condition: each channel's alignment shift}, for return_shifts
     for name, evoked in averages.items(): #each condition's name and its Evoked together
         data = evoked.data[picks] #this condition's DBS and ECoG rows
         if name.startswith("paired_"):
             #a pair: subtract_template also removes the single first and shifts back by this pair's own gap
-            clean, shifts, peak = subtract_template(data,template,fs=fs,single=single,gap_s=gap_s(name))
+            clean, shift, peak = subtract_template(data,template,fs=fs,single=single,gap_s=gap_s(name))
         else:
             #single, bursts, probes: just line up with the template and subtract it
-            clean, shifts, peak = subtract_template(data,template,fs=fs)
+            clean, shift, peak = subtract_template(data,template,fs=fs)
         #wrap the cleaned array back into an Evoked: channel names, start time (-2 ms), pulses averaged, condition name
         cleaned[name] = mne.EvokedArray(clean,info,tmin=evoked.tmin,nave=evoked.nave, comment=name)
         peaks[name] = peak
+        shifts[name] = shift
+    if return_shifts:
+        return cleaned, peaks, shifts
     return cleaned, peaks
