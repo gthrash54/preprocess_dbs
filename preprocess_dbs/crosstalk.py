@@ -547,7 +547,9 @@ def clean_crosstalk(averages: dict, fs: float, crop_ms=None) -> dict:
     The not-de-artifacted post-processing of one output's crosstalk averages, one condition at a time: trimmed on the
     artifact peaks of its trim_reference single (per channel, measured as stage 1 measures them, deartifact's
     _measure_shift), cropped, demeaned, detrended (DBS; detrend_name), smoothed and baselined
-    (pipeline._finish_condition). Pairs keep both pulses: no single is subtracted, as her crosstalk postprocess
+    (pipeline._finish_condition). Each lead (and ECoG strip) is trimmed and cropped on its own, as her postprocess.m
+    :424-465 and stage 1: a lead that ends earlier than the other carries a NaN tail. Pairs keep both pulses: no
+    single is subtracted, as her crosstalk postprocess
     Input: averages: {lab condition: Evoked} of one output, starting 2 ms before the event; fs: Hz; crop_ms as stage 1
     Returns clean_conditions' dict, with "deartifacted": None. A condition whose single is missing, or that is too
         short to trim and crop, is left out with errors.ConditionLeftOut (W502)
@@ -555,7 +557,7 @@ def clean_crosstalk(averages: dict, fs: float, crop_ms=None) -> dict:
     import mne
     from preprocess_dbs import errors
     from preprocess_dbs.deartifact import _measure_shift
-    from preprocess_dbs.pipeline import _finish_condition, _left_out_rows
+    from preprocess_dbs.pipeline import _finish_condition, _left_out_rows, _location
     branch = "not_deartifacted"
     out = {"deartifacted": None, branch: {}, "peaks": {branch: {}}, "detrend": {branch: {}}, "left_out": {branch: {}},
            "status": {"deartifacted": "no template in the crosstalk profile (her deartifact.m isn't set up for it)"}}
@@ -591,7 +593,8 @@ def clean_crosstalk(averages: dict, fs: float, crop_ms=None) -> dict:
         trim = singles[reference]
         try:
             finished, choices, reasons = _finish_condition(evoked.data[keep], trim, fs, detrend_name(condition),
-                                                           [types[i] for i in keep], False, crop_ms)
+                                                           [types[i] for i in keep], False, crop_ms,
+                                                           groups=[_location(names[i]) for i in keep])
         except ValueError as error:
             skipped.append(f"{condition} ({error})")
             continue
@@ -606,6 +609,9 @@ def clean_crosstalk(averages: dict, fs: float, crop_ms=None) -> dict:
             if k in reasons:
                 why[names[i]] = reasons[k]
                 peaks[i] = np.nan
+        if len(why) > len(left_out): #e.g. one lead too short to trim, left out alone (as stage 1 warns)
+            errors.warn(errors.ChannelsLeftOut, f"{branch} {condition}: " +
+                        "; ".join(f"{name}: {r}" for name, r in why.items() if name not in left_out))
         out[branch][condition] = mne.EvokedArray(full, info, tmin=-round(0.002 * fs) / fs, nave=evoked.nave,
                                                  comment=condition)
         out["peaks"][branch][condition] = peaks
@@ -645,7 +651,7 @@ def run_crosstalk(h5_path, cases_dir, crop_ms=None) -> dict:
     import pandas as pd
     from analyze_dbs import erna
     from preprocess_dbs import errors
-    from preprocess_dbs.pipeline import PROFILES, average_conditions, preprocess_segment, setting
+    from preprocess_dbs.pipeline import PROFILES, _without_nan_tail, average_conditions, preprocess_segment, setting
     from preprocess_dbs.to_mne import to_mne
     out = {"status": "refused", "code": None, "reason": "", "block": {}, "segments": {}, "measures": pd.DataFrame(),
            "run": {"profile": PROFILE, "crop_ms": crop_ms, "input_file": Path(h5_path).name,
@@ -701,7 +707,8 @@ def run_crosstalk(h5_path, cases_dir, crop_ms=None) -> dict:
                 if channel not in wanted or not np.isfinite(signal).any(): #a pair left out is a NaN row
                     continue
                 lead = channel.split("_")[0]
-                m = erna.erna_measures(signal, evoked.times * 1000, fs, max_peaks=setting(PROFILE, "max_peaks"))
+                signal, times_ms = _without_nan_tail(signal, evoked.times * 1000) #a lead that ends earlier
+                m = erna.erna_measures(signal, times_ms, fs, max_peaks=setting(PROFILE, "max_peaks"))
                 rows.append({"study_id": out["block"]["study_id"], "block": out["block"]["block"],
                              "branch": "not_deartifacted", "condition": condition, "channel": channel, "lead": lead,
                              "target": str(targets["target1" if lead == "lead1" else "target2"]).lower(),

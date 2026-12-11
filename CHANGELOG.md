@@ -7,7 +7,9 @@ Accuracy review (F2, 2026-12-10):
   the peak before the shift); `deartifact_segment(return_shifts=True)` gives the shifts. Warning W503 for a row that
   locked onto another template feature than the single
 - Each lead and ECoG strip is trimmed and cropped on its own, as her postprocess.m:424-465 (a shorter lead's rows end
-  in NaN); a location too short to trim is left out alone
+  in NaN); a location too short to trim is left out alone. Crosstalk (`crosstalk.clean_crosstalk`) too since
+  2026-12-11: it still cut both leads to one length, and its measures now skip a lead's NaN tail. Cortical passes its
+  locations as well (no change: every row trims at the same sample)
 - `clean_conditions` lists the conditions each branch left out (`"dropped"`); `run_block` reports a measured
   branch's dropped dbs_bipolar conditions, so that block is "partial" with the reason, not "done"
 - `postprocess.state_window`: every Savitzky-Golay window is odd (her order + 2 minimum could leave 4 at 10-25 kHz,
