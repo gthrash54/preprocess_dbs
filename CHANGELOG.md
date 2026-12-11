@@ -23,6 +23,15 @@ Accuracy review (F2, 2026-12-10):
   A crash keeps the warnings raised before it; a skipped block reports its file's
 - Her skip of a stage 1 block whose stimulated lead has fewer than 4 contacts left after the do-not-use ones
   (preprocess.m:195-201) is now in `run_block`'s front: refused E303 (`errors.TooFewLeadContacts`). Hers counts any 4
+- Her hand-coded choices for single stage 1 blocks are a table, `tables/hand_fixes.csv`, read by `blocks.hand_fix`
+  (her code picks them by folder position; the table names each block). A block whose events she cuts by row number,
+  or that she skips, is refused E120 (`errors.HandFixNotBuilt`) until her rows are checked on the real block (unit U9).
+  Before, these blocks ran unpatched. A block whose stim4 (or stim3) she takes from a retake runs without that
+  segment and comes back "partial"
+- A uh stage 2 file recorded on the TDT rig (a stream not on BrainVision) is refused E111 by `choose_profile`; before,
+  it went to the BrainVision stage 2 steps and was refused there for its pulses or name
+- `epoch.average_condition` returns all NaN when the epochs end inside the 4-6 ms baseline window, so the condition is
+  left out (W402), as the pipeline's comment already assumed; before, a 4-6 ms epoch took part of the window
 
 ## 0.3.0 (crosstalk, cortical, stage 2)
 

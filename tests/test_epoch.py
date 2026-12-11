@@ -205,6 +205,17 @@ def test_average_condition_is_the_labs_three_steps():
     assert np.allclose(evoked, step3)
 
 
+@pytest.mark.parametrize("length, nan", [(293, False), (292, True), (245, True), (150, True)])
+def test_average_condition_needs_the_whole_baseline_window(length, nan):
+    #her window ends at MATLAB sample 293 at 48828 Hz: an epoch of 292 samples would take part of it here, and stop
+    #her code. All NaN, so average_conditions leaves the condition out (W402)
+    from preprocess_dbs.epoch import average_condition
+    data = np.random.default_rng(5).normal(size=(4, 2, length))
+    evoked = average_condition(_epochs(data))
+    assert evoked.shape == (2, length)
+    assert np.isnan(evoked).all() if nan else np.isfinite(evoked).all()
+
+
 def test_average_condition_cancels_noise():
     #the same response on every pulse plus fresh noise each time: averaging 400 pulses cuts the noise about 20x
     from preprocess_dbs.epoch import average_condition
