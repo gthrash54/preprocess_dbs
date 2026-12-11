@@ -1157,6 +1157,9 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
             the single's peak after its alignment shift, for every condition,
         "detrend": {branch: {condition: [choice per row]}}: "none", "linear", "quadratic", or None for a NaN row,
         "left_out": {branch: {condition: {channel: reason}}}, every NaN row and why,
+        "dropped": {branch: {condition: reason}}, the conditions of averages a branch that ran left out (too short to
+            align, trim or crop), so a branch can be "ok" and still have lost conditions (run_block reports them). A
+            branch that didn't run at all (e.g. no refractory pair) says so in "status" instead,
         "status": {branch: "ok", or why the branch didn't run or gave nothing (every condition or row left out)}
     }
     Warns ChannelsLeftOut (W501) for NaN rows (a lead or strip too short to trim or crop is NaN rows too, when another
@@ -1214,7 +1217,9 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
     types = single.get_channel_types(picks=picks)
     info = mne.pick_info(single.info, picks)
     tmin = -round(0.002 * fs) / fs
-    out = {"deartifacted": None, "not_deartifacted": {}, "peaks": {}, "detrend": {}, "left_out": {}, "status": {}}
+    out = {"deartifacted": None, "not_deartifacted": {}, "peaks": {}, "detrend": {}, "left_out": {}, "status": {},
+           "dropped": {branch: {name: f"fewer than {shortest} samples (pairs: after the shift), too short to align"
+                                for name in too_short} for branch in ("deartifacted", "not_deartifacted")}}
 
     #rows that can't be aligned or smoothed: NaN rows in every condition, with a reason
     left_out = _left_out_rows(averages, names)
@@ -1269,6 +1274,7 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
                                                                groups=[_location(names[i]) for i in keep])
             except ValueError as error:
                 errors.warn(errors.ConditionLeftOut, f"{branch} {condition}: {error}")
+                out["dropped"][branch][condition] = str(error)
                 continue
             #back to every DBS/ECoG row: left-out rows NaN, each with its reason
             full = np.full((len(names), finished.shape[1]), np.nan)
@@ -1547,7 +1553,8 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
     crop_ms: passed to clean_conditions. None: her current end rule; 45: her June rule
     Returns: {
         "status": "done", "partial" (it ran, but a branch the profile measures didn't run for some segment, e.g. no
-            refractory pair, or no ERNA pair survived: "reason" says which) or "refused",
+            refractory pair, or left a condition out of dbs_bipolar (too short to align, trim or crop), or no ERNA
+            pair survived: "reason" says which) or "refused",
         "code": None, or the refusal's code (e.g. "E108"),
         "reason": "" or why it was refused or partial,
         "block": {"study_id", "block", "stage", "depth", "increment", "lead_model", "stim_lead", "target1",
@@ -1627,6 +1634,9 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
             for branch in setting(profile, "measure_branches"):
                 if cleaned["dbs_bipolar"]["status"][branch] != "ok":
                     problems.append(f"{segment_name} {branch}: {cleaned['dbs_bipolar']['status'][branch]}")
+                if cleaned["dbs_bipolar"]["dropped"].get(branch): #also when the branch failed: says why each went
+                    problems.append(f"{segment_name} {branch}: left out " + "; ".join(
+                        f"{c} ({why})" for c, why in sorted(cleaned["dbs_bipolar"]["dropped"][branch].items())))
                 for condition, evoked in (cleaned["dbs_bipolar"][branch] or {}).items():
                     for channel, signal in zip(evoked.ch_names, evoked.data):
                         signal, times_ms = _without_nan_tail(signal, evoked.times * 1000)
@@ -1648,6 +1658,7 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
                        pd.DataFrame(measures, index=range(len(measures)))], axis=1)
     if table.empty:
         problems.append("none of her 7 ERNA pairs survived")
-    #done: every segment gave every branch the profile measures, and there are ERNA rows. Otherwise partial, with why
+    #done: every segment gave every branch the profile measures, with every condition, and there are ERNA rows.
+    #Otherwise partial, with why
     out.update(status="partial" if problems else "done", reason="; ".join(problems), measures=table)
     return out

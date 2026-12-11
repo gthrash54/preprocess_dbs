@@ -182,3 +182,23 @@ def test_no_erna_pair_left_is_a_partial_status(tmp_path, monkeypatch):
         result = run_block(path, _cases(tmp_path / "cases"))
     assert (result["status"], result["code"]) == ("partial", None)
     assert "none of her 7 ERNA pairs survived" in result["reason"] and result["measures"].empty
+
+
+def test_a_condition_left_out_of_dbs_bipolar_makes_the_block_partial(made_up, tmp_path, monkeypatch):
+    #burst_2 cut too short to align: both branches still run ("ok"), but the block says what it lost
+    import preprocess_dbs.pipeline as pipeline
+    real = pipeline.average_conditions
+
+    def short_burst(*args, **kwargs):
+        out = real(*args, **kwargs)
+        averages = out["averages"]["dbs_bipolar"]
+        averages["burst_2"] = averages["burst_2"].copy().crop(tmax=0.004)
+        return out
+    monkeypatch.setattr(pipeline, "average_conditions", short_burst)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_block(made_up[0], _cases(tmp_path / "cases"))
+    assert result["status"] == "partial" and result["code"] is None
+    assert result["reason"].count("left out burst_2 (fewer than") == 6 #3 segments x 2 branches
+    assert set(result["measures"]["branch"]) == {"deartifacted", "not_deartifacted"}
+    assert made_up[1]["status"] == "done" #the same block, nothing cut
