@@ -8,6 +8,8 @@ Accuracy review (F2, 2026-12-10):
   locked onto another template feature than the single
 - Each lead and ECoG strip is trimmed and cropped on its own, as her postprocess.m:424-465 (a shorter lead's rows end
   in NaN); a location too short to trim is left out alone
+- `clean_conditions` lists the conditions each branch left out (`"dropped"`); `run_block` reports a measured
+  branch's dropped dbs_bipolar conditions, so that block is "partial" with the reason, not "done"
 - `postprocess.state_window`: every Savitzky-Golay window is odd (her order + 2 minimum could leave 4 at 10-25 kHz,
   half a sample early in scipy)
 
