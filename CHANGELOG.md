@@ -12,6 +12,11 @@ Accuracy review (F2, 2026-12-10):
   branch's dropped dbs_bipolar conditions, so that block is "partial" with the reason, not "done"
 - `postprocess.state_window`: every Savitzky-Golay window is odd (her order + 2 minimum could leave 4 at 10-25 kHz,
   half a sample early in scipy)
+- A pair's gap rounds to samples as MATLAB's round (`deartifact.gap_samples`; a median gap can land on half a
+  sample). A refractory pair too short to align still counts toward her one refractory pair, so the de-artifacted
+  branch stops rather than build its template from another (`deartifact.is_refractory`). `clean_conditions` refuses
+  a condition name that isn't single, burst, probe or pair; `deartifact_segment` refuses a condition whose channels
+  aren't the single's in the same order; integer input keeps its fractional shifts
 
 ## 0.3.0 (crosstalk, cortical, stage 2)
 
