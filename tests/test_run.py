@@ -243,3 +243,26 @@ def test_code_state_reads_the_checkout(tmp_path):
     #a folder inside some other checkout (an installed copy in a .venv) isn't the package's own checkout
     (tmp_path / "inner").mkdir()
     assert code_state(tmp_path / "inner") == {"commit": "", "release": "unknown"}
+
+
+def test_warning_codes_count_each_code_once_in_order():
+    from preprocess_dbs import errors
+    from preprocess_dbs.run import warning_codes
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        errors.warn(errors.NoDoNotUseList, "a")
+        errors.warn(errors.UnlabelledPulses, "b")
+        errors.warn(errors.UnlabelledPulses, "c")
+        warnings.warn("an uncoded warning is left out")
+    assert warning_codes(caught) == "W104; W201 x2"
+    #check_block's texts carry their code in front
+    assert warning_codes(["[W104] x. Next step: y", "no code"]) == "W104"
+    assert warning_codes([]) == ""
+
+
+def test_a_refused_block_keeps_its_checks_warnings(block, tmp_path):
+    #the row and the file both carry the codes, "" when none
+    cases, out = _cases(tmp_path / "cases"), tmp_path / "out"
+    row = run_one(block, cases, out, code=CODE)
+    assert isinstance(row["warnings"], str)
+    assert read_block(row["output"])["provenance"]["warnings"] == row["warnings"]

@@ -21,6 +21,7 @@ keeps each branch's status and each row's left-out reason.
 """
 import hashlib
 import json
+import re
 import subprocess
 import time
 import traceback
@@ -35,7 +36,27 @@ from preprocess_dbs.check import CLEAN_VERSION, check_block
 from preprocess_dbs.pipeline import PROFILES, run_block
 
 #the columns of a run's report, one row per block
-REPORT_COLUMNS = ["input", "output", "status", "code", "reason", "seconds"]
+REPORT_COLUMNS = ["input", "output", "status", "code", "reason", "warnings", "seconds"]
+
+
+def warning_codes(caught) -> str:
+    """
+    The coded warnings a block raised, for its report row and block file: "W104; W201 x3", each code once in the order
+    first raised, with its count past one. A run hides warnings as it goes; this keeps what they said happened (W104,
+    a block whose bad channels aren't known, would otherwise leave no trace). Uncoded warnings (MNE's ...) aren't kept
+    Input: caught: warnings from warnings.catch_warnings(record=True), or their texts (check_block's "warnings", which
+        start "[W104] ...")
+    """
+    counts = {}
+    for w in caught:
+        if isinstance(w, str):
+            found = re.match(r"\[([EW]\d+)\]", w)
+            code = found.group(1) if found else None
+        else:
+            code = getattr(w.category, "code", None)
+        if code:
+            counts[code] = counts.get(code, 0) + 1
+    return "; ".join(code if n == 1 else f"{code} x{n}" for code, n in counts.items())
 #outputs written to the block file, by profile (block_file.DEFAULT_OUTPUTS, DBS bipolar only, for the others): a
 #cortical run has one average, and its response is read on the ECoG strip as well as the lead
 WRITTEN_OUTPUTS = {"cortical": ("dbs_bipolar", "dbs_commonavg", "ecog_bipolar", "ecog_commonavg"),
@@ -195,15 +216,17 @@ def run_one(input_path, cases_dir, out_dir, crop_ms=None, force=False, code=None
     One cleaned file through check, run and write (the steps in this module's docstring)
     Input: input_path, cases_dir (or None), out_dir, crop_ms (None: her current rule), force (run even if complete),
         code: code_state()'s dict (asked once per run by run_many)
-    Returns: a report row {input, output, status, code, reason, seconds}. status is done, partial, refused, skipped
-        or crashed. A path with no file is a crash (a wrong path in a list), not a refusal
+    Returns: a report row {input, output, status, code, reason, warnings, seconds}. status is done, partial, refused,
+        skipped or crashed. A path with no file is a crash (a wrong path in a list), not a refusal. warnings: the
+        coded warnings of the check and the run (warning_codes), also written to the block file
     """
     start = time.time()
     code = code or code_state()
     out_dir = Path(out_dir).resolve() #the report's output is absolute, so it can be found from any folder
-    row = {"input": str(input_path), "output": "", "status": "crashed", "code": "", "reason": "", "seconds": 0.0}
+    row = {"input": str(input_path), "output": "", "status": "crashed", "code": "", "reason": "", "warnings": "",
+           "seconds": 0.0}
     try:
-        with warnings.catch_warnings(record=True):
+        with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always") #check_block keeps its own; the warnings of a run aren't printed per block
             report = check_block(input_path, cases_dir)
         if report["kind"] == "missing": #no file at that path: a wrong path in the list, not an answer about a block
@@ -224,14 +247,18 @@ def run_one(input_path, cases_dir, out_dir, crop_ms=None, force=False, code=None
                "input_clean_version": facts.get("clean_version") if report["kind"] == "cleaned" else None,
                "config_hash": config, **code}
         if report["status"] == "ready":
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with warnings.catch_warnings(record=True) as ran:
+                warnings.simplefilter("always")
                 result = run_block(input_path, cases_dir, profile, crop_ms=crop_ms)
+            raised = ran #the run repeats the check's steps, and their warnings: these alone, so none counts twice
             result["run"].update(config_hash=config, **code)
         else:
             #not runnable: its answer is written down, so the next run skips it until the configuration changes
             result = {"status": "refused", "code": report["code"], "reason": report["reason"],
                       "block": report["block"], "segments": {}, "run": run}
+            #check_block records its own warnings as text: its coded ones come from its report
+            raised = list(report.get("warnings", [])) + list(caught)
+        row["warnings"] = result["run"]["warnings"] = warning_codes(raised)
         write_block(result, out, outputs=WRITTEN_OUTPUTS.get(profile, DEFAULT_OUTPUTS))
         row.update(status=result["status"], code=result["code"] or "", reason=result["reason"])
     except Exception as error: #a crash: reported with where it happened, no file, the run goes on

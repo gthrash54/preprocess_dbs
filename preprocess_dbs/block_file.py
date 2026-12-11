@@ -163,6 +163,7 @@ def _write(result, segments_in, temp, run, outputs):
             "input_file": str(run.get("input_file", "")),
             "input_clean_version": -1 if run.get("input_clean_version") is None else int(run["input_clean_version"]),
             "status": result["status"], "code": result.get("code") or "", "reason": result.get("reason", ""),
+            "warnings": str(run.get("warnings", "")),
         })
         block = f.create_group("block")
         for key in _BLOCK_KEYS:
@@ -228,7 +229,8 @@ def read_block(path) -> dict:
         "version": 2, "status", "code" ("" when none), "reason",
         "provenance": {pipeline, pipeline_version, commit, release, config_hash, profile, settings (dict),
                        crop_ms (None = her current rule),
-                       input_file, input_clean_version},
+                       input_file, input_clean_version, warnings (run.warning_codes: "W104; W201 x3", "" when none
+                       or written before warnings were kept)},
         "block": {study_id, block, stage, depth, increment, stim_lead, lead_model} (the ones written),
         "segments": {stim: {"counts": {output: {condition: (labelled, averaged)}},
                             "saturated": {condition: (epochs, [channels])},
@@ -259,7 +261,8 @@ def read_block(path) -> dict:
                               "config_hash": _text(a["config_hash"]),
                               "profile": _text(a["profile"]), "settings": json.loads(_text(a["settings"])),
                               "crop_ms": None if math.isnan(crop) else crop, "input_file": _text(a["input_file"]),
-                              "input_clean_version": int(a["input_clean_version"])},
+                              "input_clean_version": int(a["input_clean_version"]),
+                              "warnings": _text(a.get("warnings", ""))},
                "block": {k: (int(v) if k == "increment" else _text(v)) for k, v in f["block"].attrs.items()},
                "segments": {}}
         for seg_name, g in f["segments"].items():

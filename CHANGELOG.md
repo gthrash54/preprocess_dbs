@@ -18,6 +18,8 @@ Accuracy review (F2, 2026-12-10):
   a condition name that isn't single, burst, probe or pair; `deartifact_segment` refuses a condition whose channels
   aren't the single's in the same order; integer input keeps its fractional shifts. `average_conditions` refuses a
   profile whose `average_baseline_ms` isn't the 4 to 6 ms `epoch.average_condition` uses (E105)
+- The run keeps each block's coded warnings (`run.warning_codes`, e.g. "W104; W201 x3") in its report row and block
+  file (`provenance.warnings`); before, they were hidden, so a block whose bad channels aren't known (W104) left no trace
 
 ## 0.3.0 (crosstalk, cortical, stage 2)
 
