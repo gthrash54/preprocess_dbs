@@ -68,6 +68,7 @@ _RUNS = pd.DataFrame([{"study_id": "DLPFC1", "run_id": "run-a", "disposition": "
     ({"cohort": "uh", "stage": "stage1", "group_sizes": True}, None, "stage1"),
     ({"cohort": "UH", "stage": "stage1", "group_sizes": None}, None, "stage1"), #no pulses: the name check refuses later
     ({"cohort": "uh", "stage": "stage2", "group_sizes": False}, None, "stage2"),
+    ({"cohort": "uh", "stage": "stage2", "streams": {"lead": {"device": "brainvision"}}}, None, "stage2"),
     ({"cohort": "synthetic", "stage": "stage1", "group_sizes": True}, None, "stage1"),
     ({"cohort": "dlpfc", "subject": "DLPFC1", "block": "run-a"}, _RUNS, "cortical"),
 ])
@@ -78,6 +79,8 @@ def test_choose_profile_picks(facts, runs, profile):
 @pytest.mark.parametrize("facts, runs, words", [
     ({"cohort": "uh", "stage": "stage1", "group_sizes": False}, None, "no group size"),
     ({"cohort": "uh", "stage": ""}, None, "not stage1 or stage2"),
+    ({"cohort": "uh", "stage": "stage2", "streams": {"lead": {"device": "brainvision"}, "ecos": {"device": "ecogdbs"}}},
+     None, "weren't recorded on BrainVision"),
     ({"cohort": "dlpfc", "subject": "DLPFC1", "block": "run-a"}, None, "without motif_runs.csv"),
     ({"cohort": "dlpfc", "subject": "DLPFC1", "block": "run-b"}, _RUNS, "'candidate baseline'"),
     ({"cohort": "motif", "subject": "MOTIF1", "block": "run-c"}, _RUNS, "'withheld'"),
