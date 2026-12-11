@@ -13,6 +13,8 @@ Version 6 increment blocks (F3, 2026-12-11):
   runs the block again); a version 7 increment block's fingerprint doesn't read the table, as before
 - `suspect.suspect_contacts(do_not_use=...)` and `suspect.listed_bads`: a version 6 file's suspect contacts carry the
   `[do not use]` mark from the table, in `run_block` and `check_block`, for every UH profile
+- A refused version 6 block's file keeps its input version (`provenance.input_clean_version` 6; it was -1, for
+  crosstalk and stage 2 refusals too)
 - `check.CROSSTALK_OLDER_VERSION` is now `check.OLDER_VERSION`; `testing.make_block(clean_version=6)` writes the
   made-up increment block without flags
 - Checked on uh3021 increment1_depth1, version 6 copy against version 7 copy: every dataset the two files share is
