@@ -228,3 +228,53 @@ def test_the_run_keeps_w104_in_its_report_and_block_file(version_6, monkeypatch,
     row = run_one(path, cases, tmp_path / "out", code={"commit": "abc123", "release": "preliminary"})
     assert row["status"] == "done" and "W104" in row["warnings"].split("; ")
     assert read_block(row["output"])["provenance"]["warnings"] == row["warnings"]
+
+
+def _two_lead_single(fs, peak_ms):
+    #one single_1 average: two bipolar pairs per lead, an artifact spike at peak_ms[lead] on each, a slow wave after
+    names = ["lead1_c6-lead1_c5", "lead1_c7-lead1_c6", "lead2_c6-lead2_c5", "lead2_c7-lead2_c6"]
+    times = np.arange(-round(0.002 * fs), round(0.050 * fs)) / fs
+    rng = np.random.default_rng(0)
+    data = []
+    for k, name in enumerate(names):
+        at = peak_ms[name[:5]] / 1000
+        spike = 2e-3 * np.exp(-0.5 * ((times - at) / 0.00008) ** 2)
+        wave = 5e-5 * np.sin(2 * np.pi * 300 * times) * np.exp(-times / 0.01) * (times > 0.002)
+        data.append(spike + wave + 2e-6 * rng.standard_normal(len(times)) + 1e-6 * k)
+    info = mne.create_info(names, fs, "dbs")
+    return {"single_1": mne.EvokedArray(np.array(data), info, tmin=times[0], nave=3, comment="single_1")}
+
+
+def test_each_lead_is_trimmed_on_its_own():
+    #her postprocess.m:424-465 cuts each location to its own shortest: a lead whose artifact peaks later (lead 2 here,
+    #not stimulated in single_1) mustn't shorten the other lead
+    fs = 24414.0625
+    both = crosstalk.clean_crosstalk(_two_lead_single(fs, {"lead1": 0.3, "lead2": 3.0}), fs)
+    alone = _two_lead_single(fs, {"lead1": 0.3, "lead2": 3.0})
+    alone = {c: e.copy().pick(["lead1_c6-lead1_c5", "lead1_c7-lead1_c6"]) for c, e in alone.items()}
+    lead1 = crosstalk.clean_crosstalk(alone, fs)["not_deartifacted"]["single_1"].data
+    data = both["not_deartifacted"]["single_1"].data
+    finite = np.isfinite(data).sum(axis=1)
+    assert finite[0] == finite[1] == lead1.shape[1] > finite[2] == finite[3] #lead 2 ends earlier: a NaN tail
+    np.testing.assert_allclose(data[:2, :lead1.shape[1]], lead1)
+    assert np.isnan(data[2:, finite[2]:]).all()
+
+
+def test_a_lead_that_cannot_be_trimmed_is_left_out_alone_with_a_warning(monkeypatch):
+    #a lead whose single peaks on the alignment window's first sample would start its trim before the epoch: its rows
+    #become NaN with the reason and warning W501, as stage 1; the other lead is kept
+    from preprocess_dbs import deartifact, errors
+    real = deartifact._measure_shift
+
+    def lead2_on_the_first_sample(x, y, fs):
+        r = list(real(x, y, fs))
+        if r[1] > 40: #lead 2's peak (3 ms, sample 74 of the window here); lead 1's sits near sample 8
+            r[1] = 0.0
+        return tuple(r)
+    monkeypatch.setattr(deartifact, "_measure_shift", lead2_on_the_first_sample)
+    fs = 24414.0625
+    with pytest.warns(errors.ChannelsLeftOut, match=r"\[W501\] not_deartifacted single_1: lead2_c6-lead2_c5: its lead2"):
+        out = crosstalk.clean_crosstalk(_two_lead_single(fs, {"lead1": 0.3, "lead2": 3.0}), fs)
+    data = out["not_deartifacted"]["single_1"].data
+    assert np.isfinite(data[:2]).any(axis=1).all() and np.isnan(data[2:]).all()
+    assert set(out["left_out"]["not_deartifacted"]["single_1"]) == {"lead2_c6-lead2_c5", "lead2_c7-lead2_c6"}

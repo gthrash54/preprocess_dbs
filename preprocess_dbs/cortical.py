@@ -185,7 +185,7 @@ def clean_probe(evoked, fs, crop_ms=None):
     subtraction): trimmed on time 0 (already the artifact peak), cropped, demeaned, detrended (DBS), smoothed and
     baselined, one channel at a time. Returns clean_conditions' dict, with "deartifacted": None
     """
-    from preprocess_dbs.pipeline import _finish_condition, _left_out_rows #lazy: pipeline imports this module
+    from preprocess_dbs.pipeline import _finish_condition, _left_out_rows, _location #lazy: pipeline imports this
     picks = mne.pick_types(evoked.info, dbs=True, ecog=True, exclude=[])
     names = [evoked.ch_names[i] for i in picks]
     types = evoked.get_channel_types(picks=picks)
@@ -204,7 +204,9 @@ def clean_probe(evoked, fs, crop_ms=None):
     data = averages[PROBE].data[keep]
     #time 0 is sample round(2 ms * fs) of the epoch; trim_to_artifact counts peaks from 1 sample before that
     trim = np.ones(len(keep))
-    finished, choices, reasons = _finish_condition(data, trim, fs, PROBE, [types[i] for i in keep], False, crop_ms)
+    #each lead or strip on its own, as stage 1 (every row trims at the same sample here, so the lengths agree)
+    finished, choices, reasons = _finish_condition(data, trim, fs, PROBE, [types[i] for i in keep], False, crop_ms,
+                                                   groups=[_location(names[i]) for i in keep])
     full = np.full((len(names), finished.shape[1]), np.nan)
     full[keep] = finished
     peaks = np.full(len(names), np.nan)
