@@ -1093,18 +1093,27 @@ def _finish_condition(data, peaks, fs, condition, types, deartifacted, crop_ms, 
     groups: one label per row (e.g. _location's lead or strip), or None for one group. Each group is trimmed and cropped
         on its own, as Sarah's postprocess.m:424-465 cuts each location's channels (one lead, one ECoG strip, one
         reference scheme) to that location's shortest, and her crop counts back from that location's end. Rows of a
-        group that comes out shorter than the longest end in NaN (a NaN tail)
+        group that comes out shorter than the longest end in NaN (a NaN tail). A group that can't be trimmed or
+        cropped (too short) becomes NaN rows with the reason, as long as another group could be
     Returns: finished (channels x samples), choices (one per row, None for a NaN row), reasons {row index: reason}
-    Raises ValueError from trim_to_artifact or crop_and_demean, which concern the whole condition
+    Raises ValueError from trim_to_artifact or crop_and_demean when no group can be trimmed and cropped
     """
     peaks = np.asarray(peaks, dtype=float)
     groups = [""] * len(data) if groups is None else list(groups)
-    pieces = []
+    pieces, failed = [], []
     for group in dict.fromkeys(groups): #each group once, in order of first appearance
         rows = [i for i, g in enumerate(groups) if g == group]
-        pieces.append((rows, crop_and_demean(trim_to_artifact(data[rows], peaks[rows], fs), fs, crop_ms)))
+        try:
+            pieces.append((rows, crop_and_demean(trim_to_artifact(data[rows], peaks[rows], fs), fs, crop_ms)))
+        except ValueError as error:
+            failed.append((rows, error))
+    if not pieces:
+        raise failed[0][1]
     finished = np.full((len(data), max(piece.shape[1] for _, piece in pieces)), np.nan)
     choices, reasons = [None] * len(data), {}
+    for rows, error in failed:
+        for row in rows:
+            reasons[row] = f"its {groups[row] or 'rows'} couldn't be trimmed or cropped: {error}"
     for rows, piece in pieces:
         for k, row in enumerate(rows):
             try:
@@ -1150,8 +1159,10 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
         "left_out": {branch: {condition: {channel: reason}}}, every NaN row and why,
         "status": {branch: "ok", or why the branch didn't run or gave nothing (every condition or row left out)}
     }
-    Warns ChannelsLeftOut (W501) for NaN rows and ConditionLeftOut (W502) for a condition that can't be aligned (shorter
-    than the 2 ms + 4.5 ms alignment window), trimmed or cropped. A segment without exactly one refractory pair (RefractoryPairCount, E501) gives "deartifacted": None and
+    Warns ChannelsLeftOut (W501) for NaN rows (a lead or strip too short to trim or crop is NaN rows too, when another
+    could be), ConditionLeftOut (W502) for a condition that can't be aligned (shorter than the 2 ms + 4.5 ms alignment
+    window), trimmed or cropped, and AlignedToOtherFeature (W503) for a de-artifacted row that locked onto another
+    template feature than the single's (more than 2 samples away), so its time 0 is off its own feature. A segment without exactly one refractory pair (RefractoryPairCount, E501) gives "deartifacted": None and
     the error's message as its status; the not-de-artifacted branch still runs.
     Raises ValueError if averages has no "single", the single is too short to align, or a peaks entry has the wrong
     length or a NaN/infinite value on a usable row; KeyError for a pair with no gap; WrongProfile (E105) for a profile
@@ -1224,7 +1235,15 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
                                                          gaps=gaps, return_shifts=True)
         #every condition was moved onto the template, the single too (by its own small shift, more with her blanking,
         #which can move the template's peak). So the point they all share is the single's peak after its shift
-        branches["deartifacted"] = (templated, {"single": measured["single"] + shifts["single"]})
+        aligned = {condition: measured[condition] + shifts[condition] for condition in measured}
+        branches["deartifacted"] = (templated, {"single": aligned["single"]})
+        #a condition that locked onto another feature of the template than the single did isn't at time 0 after the
+        #single's trim (the alignment picks the feature by the condition's own polarity, as hers)
+        off = {condition: [names[keep[i]] for i in np.flatnonzero(np.abs(a - aligned["single"]) > 2)]
+               for condition, a in aligned.items()}
+        if any(off.values()):
+            errors.warn(errors.AlignedToOtherFeature, "; ".join(f"{condition}: {', '.join(rows)}"
+                                                                for condition, rows in off.items() if rows))
     except errors.RefractoryPairCount as error:
         out["status"]["deartifacted"] = str(error)
     branches["not_deartifacted"] = raw_conditions(kept, gaps, fs)

@@ -227,6 +227,38 @@ def test_each_ecog_strip_is_trimmed_on_its_own(made_up):
                 assert x.shape[1] - n == (3 if strip == "p" else 0), (strip, branch, condition)
 
 
+def test_a_row_aligned_to_another_feature_warns(made_up, monkeypatch):
+    #W503: a condition whose aligned peak sits more than 2 samples from the single's locked onto another feature
+    import preprocess_dbs.pipeline as pipeline
+    from preprocess_dbs.deartifact import deartifact_segment
+    averages, _, gaps = made_up
+
+    def other_feature(*args, **kwargs):
+        cleaned, peaks, shifts = deartifact_segment(*args, **kwargs)
+        shifts["paired_2.89_1"] = shifts["paired_2.89_1"] + np.where(np.arange(len(shifts["single"])) == 1, 5.0, 0.0)
+        return cleaned, peaks, shifts
+    monkeypatch.setattr(pipeline, "deartifact_segment", other_feature)
+    name = averages["single"].ch_names[1]
+    with pytest.warns(errors.AlignedToOtherFeature, match=rf"\[W503\] paired_2.89_1: {name}\. Next step"):
+        clean_conditions(averages, gaps, FS)
+
+
+def test_a_strip_too_short_to_trim_leaves_the_other(made_up):
+    #strip p's trim would start past the end of its epoch: its rows are NaN with the reason, strip a is cleaned
+    _, ecog, gaps = made_up
+    names = ecog["single"].ch_names
+    strip_p = np.array([name.startswith("ecog_p") for name in names])
+    n = ecog["single"].data.shape[1]
+    peaks = {"single": np.where(strip_p, n + 10.0, 20.0)}
+    with pytest.warns(errors.ChannelsLeftOut, match="ecog_p couldn't be trimmed or cropped"):
+        out = clean_conditions(ecog, gaps, FS, peaks=peaks)
+    for branch in BRANCHES:
+        x = out[branch]["single"].data
+        assert np.isnan(x[strip_p]).all() and np.isfinite(x[~strip_p]).all()
+        assert all("couldn't be trimmed or cropped" in out["left_out"][branch]["single"][name]
+                   for name, p in zip(names, strip_p) if p)
+
+
 def test_location_names():
     from preprocess_dbs.pipeline import _location
     assert [_location(n) for n in ("lead1_c4-lead1_c3", "lead2_c567-lead2_c1", "lead1_c3-avg", "ecog_a2-ecog_a1",
