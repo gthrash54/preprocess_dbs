@@ -227,3 +227,47 @@ def test_a_stimulated_lead_with_fewer_than_4_contacts_left_is_refused(made_up, t
         assert (result["status"], result["code"]) == ("refused", code) and "3 contact(s) left" in result["reason"]
     else:
         assert result["status"] in ("done", "partial"), result["reason"]
+
+
+def _hand_fixes(path, fix, segments=""):
+    #a hand-fix table naming the made-up block, in tables/hand_fixes.csv's columns
+    pd.DataFrame([{"study_id": "synthetic", "block": "increment1_depth1", "fix": fix, "segments": segments,
+                   "her_lines": "preprocess.m:1-2", "note": "a made-up note"}]).to_csv(path, index=False)
+    return path
+
+
+def _use_table(monkeypatch, table):
+    from preprocess_dbs import blocks, pipeline
+    monkeypatch.setattr(pipeline, "hand_fix", lambda study_id, block: blocks.hand_fix(study_id, block, path=table))
+
+
+def test_a_block_her_code_cuts_by_row_is_refused(made_up, tmp_path, monkeypatch):
+    from preprocess_dbs.check import check_block
+    _use_table(monkeypatch, _hand_fixes(tmp_path / "hand_fixes.csv", "refuse"))
+    path, _ = made_up
+    cases = _cases(tmp_path / "cases")
+    result = run_block(path, cases)
+    assert (result["status"], result["code"], result["segments"]) == ("refused", "E120", {})
+    assert result["reason"].startswith("[E120] synthetic increment1_depth1: a made-up note (preprocess.m:1-2). Next "
+                                       "step: wait for unit U9")
+    #check_block asks the same question first, so the two agree
+    assert check_block(path, cases)["code"] == "E120"
+
+
+def test_a_segment_she_takes_from_a_retake_is_left_out(made_up, tmp_path, monkeypatch):
+    _use_table(monkeypatch, _hand_fixes(tmp_path / "hand_fixes.csv", "drop_segments", "stim4"))
+    path, _ = made_up
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_block(path, _cases(tmp_path / "cases"))
+    assert (result["status"], result["code"]) == ("partial", None)
+    assert result["reason"] == "stim4: left out by hand, as hers: a made-up note (preprocess.m:1-2)"
+    assert set(result["segments"]) == {"stim2", "stim3"}
+    assert set(result["measures"]["stim_contact"]) == {"stim2", "stim3"}
+
+
+def test_a_hand_fix_waits_behind_the_stim_contact_refusal(made_up, tmp_path, monkeypatch):
+    #rows for blocks not stimulated 2-3-4 (her stim2-only blocks the table lists as 2-3) wait for units U7 and U8
+    _use_table(monkeypatch, _hand_fixes(tmp_path / "hand_fixes.csv", "refuse"))
+    path, _ = made_up
+    assert run_block(path, _cases(tmp_path / "cases", stim_contacts="2-3"))["code"] == "E108"
