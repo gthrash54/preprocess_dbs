@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+Accuracy review (F2, 2026-12-10):
+- `clean_conditions`: de-artifacted conditions are trimmed on the single's peak after its own alignment shift (it was
+  the peak before the shift); `deartifact_segment(return_shifts=True)` gives the shifts. Warning W503 for a row that
+  locked onto another template feature than the single
+- Each lead and ECoG strip is trimmed and cropped on its own, as her postprocess.m:424-465 (a shorter lead's rows end
+  in NaN); a location too short to trim is left out alone
+- `postprocess.state_window`: every Savitzky-Golay window is odd (her order + 2 minimum could leave 4 at 10-25 kHz,
+  half a sample late in scipy)
+
 ## 0.3.0 (crosstalk, cortical, stage 2)
 
 - Stage 2 path (UH BrainVision, externalized leads): `stage2.run_stage2` through `run_block` and `check_block`,

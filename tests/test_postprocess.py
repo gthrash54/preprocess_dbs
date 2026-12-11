@@ -561,11 +561,29 @@ def test_state_window_at_our_rate(state, activity_value, deartifacted, expected)
     assert state_window(state, activity_value, FS, deartifacted) == expected
 
 
-def test_state_window_is_at_least_order_plus_2():
+def test_state_window_is_at_least_order_plus_2_and_odd():
     #at a low rate the windows would be tiny: at 5 kHz, 0.2 ms is 1 sample (odd already), but Sarah requires at least
-    #order + 2 = 4 points, so the window becomes 4. (Sarah's order of steps allows an even window here; it can't happen at
-    #our rate, where the smallest window is 5.)
-    assert state_window(ARTIFACT, 0, 5000) == (4, 2)
+    #order + 2 = 4 points. Her order of steps would leave 4; an even window is made odd, 5
+    assert state_window(ARTIFACT, 0, 5000) == (5, 2)
+    #the rates the toolbox runs: every window odd
+    for fs in (5000, 10000, 12500, 20000, 24414.0625, 25000, 48828.125, 50000):
+        for state, deartifacted in ((LONG, True), (SHORT, True), (ARTIFACT, True), (ARTIFACT, False)):
+            for activity in (0.0, 0.5, 1.0):
+                assert state_window(state, activity, fs, deartifacted)[0] % 2 == 1, (fs, state, deartifacted)
+
+
+def test_an_even_window_would_delay_the_stretch():
+    #why: scipy runs an even Savitzky-Golay window but fits around a point half a sample off the middle, so a 300 Hz
+    #wave at 10 kHz comes out half a sample off through window 4, and on time through window 5
+    from scipy.signal import savgol_filter
+    fs = 10000
+    t = np.arange(400) / fs
+    x = np.sin(2 * np.pi * 300 * t)
+    def lag(y):
+        k = np.exp(-2j * np.pi * 300 * t[50:-50])
+        return np.angle(np.sum(y[50:-50] * k) / np.sum(x[50:-50] * k)) / (2 * np.pi * 300) * fs
+    assert abs(lag(savgol_filter(x, 4, 2, mode="interp"))) == pytest.approx(0.5, abs=0.01)
+    assert lag(savgol_filter(x, 5, 2, mode="interp")) == pytest.approx(0, abs=1e-6)
 
 
 def test_state_window_refuses_an_unknown_state():

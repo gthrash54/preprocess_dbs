@@ -1080,10 +1080,10 @@ def _without_nan_tail(signal, times):
     One row without the NaN tail _finish_condition gives a lead or strip that ends earlier than another, so it is
     measured over its own samples, as hers. A row that is NaN throughout (left out, with its reason) stays as it is
     """
-    finite = np.flatnonzero(np.isfinite(signal))
-    if len(finite) == 0:
+    kept = np.flatnonzero(~np.isnan(signal)) #NaN only: an infinite value is a fault the measures refuse, not padding
+    if len(kept) == 0:
         return signal, times
-    return signal[:finite[-1] + 1], times[:finite[-1] + 1]
+    return signal[:kept[-1] + 1], times[:kept[-1] + 1]
 
 
 def _finish_condition(data, peaks, fs, condition, types, deartifacted, crop_ms, groups=None):

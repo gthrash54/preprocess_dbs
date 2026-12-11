@@ -422,8 +422,11 @@ def state_window(state, activity_value, fs, deartifacted=True):
     activity_value: activity (0 to 1) at the stretch's first sample; only LONG uses it
     fs: sampling freq in Hz
     deartifacted: True for de-artifacted data (Sarah's longer ARTIFACT window), False for the not-de-artifacted branch
-    Returns: window (a whole number of samples, odd at our rate), order. At very low rates (e.g. 5 kHz) the order + 2
-    minimum can make it even, as in Sarah's code; MATLAB's sgolayfilt would refuse that window, scipy's runs it.
+    Returns: window (a whole number of samples, always odd), order. Where her order + 2 minimum lands on an even
+    number (4 for order 2: SHORT and ARTIFACT at 10 kHz, the not-de-artifacted ARTIFACT at 20-25 kHz), the window is
+    5. Her order of steps would leave 4: MATLAB's sgolayfilt refuses an even window (she only ran 48.8 kHz, where it
+    can't happen), and scipy's runs it but fits around a point half a sample off the middle, so that stretch would come
+    out 0.5 samples late (review 2026-12-10; the cortical 10 kHz and crosstalk 24 kHz recordings).
     Raises ValueError for any other state.
     """
     #the starting window and order for each state (her w_long, w_short, w_artifact and p_*)
@@ -446,6 +449,8 @@ def state_window(state, activity_value, fs, deartifacted=True):
     if window%2 == 0: #odd, so the window has a middle sample
         window += 1
     window = max(window,order+2) #enough points for the fit
+    if window%2 == 0: #order + 2 can be even (4 for order 2): an even window would delay the stretch by half a sample
+        window += 1
     return window, order
 
 
