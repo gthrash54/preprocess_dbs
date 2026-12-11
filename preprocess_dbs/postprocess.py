@@ -13,14 +13,17 @@ def trim_to_artifact(data,peaks,fs):
     round(0.002*fs) - 1 = 97; so the peak sits at epoch sample 97 + peak. The new start is round(that) - round(2 ms)
     (98 samples at 48.8 kHz, 2.007 ms), so the ROUNDED peak lands at sample 98 of the trimmed signal, which is time 0 on
     Sarah's time axis (it starts at -98 samples, postprocess.m:552). A fractional peak sits within half a sample
-    (0.01 ms) of time 0. Channels can start at different samples, so all are cut to the shortest.
+    (0.01 ms) of time 0. Channels can start at different samples, so all are cut to the shortest. Sarah cuts each
+location (one lead, one ECoG strip) to its own shortest (postprocess.m:424-465): pipeline._finish_condition passes
+one location's channels at a time.
 
     Two deliberate differences from Sarah (see notes_for_walker.md):
-    - Callers pass the SINGLE pulse's peaks (deartifact_segment's peaks["single"]) for every condition: one reference
-      per channel. The template was aligned onto the single pulse and every condition onto the template, so this is
-      the point they all share (the single itself barely moves, by its tiny shift to the aligned template). Sarah
-      trims each condition on its own peak measured before it was moved, so each is off by its own alignment shift.
-      This function doesn't enforce that; the caller passes the right peaks.
+    - Callers pass the SINGLE pulse's peaks after its alignment shift (deartifact_segment's peaks["single"] +
+      shifts["single"]) for every condition: one reference per channel. The template was aligned onto the single
+      pulse and every condition, the single too, was then moved onto the template, so the single's peak after its
+      shift is the point they all share. The single's shift is small (under 0.1 sample without her blanking, up to
+      about 1.2 samples with it on uh3021). Sarah trims each condition on its own peak measured before it was moved,
+      so each is off by its own alignment shift. This function doesn't enforce that; the caller passes the peaks.
     - The rounded peak sits at time 0. Sarah's start, round(peak) counted from 1, is one sample later, so her peak sits
       about 0.02 ms before time 0. This moves more than the time axis: every later window (the demean, the drift fit,
       the median baseline) counts samples from the start, so they all sit one sample earlier than hers, which changes
@@ -33,7 +36,7 @@ def trim_to_artifact(data,peaks,fs):
     data: one condition's cleaned average, channels x time (the stim at 2 ms), e.g. deartifact_segment's
         cleaned["single"].data
     peaks: one per channel, the artifact peak's position in Sarah's alignment window (samples from the window start,
-        counted from 0; can be a fraction), e.g. deartifact_segment's peaks["single"]
+        counted from 0; can be a fraction), e.g. deartifact_segment's peaks["single"] + shifts["single"]
     fs: sampling freq, usually 48.8 kHz
     Returns: a new array, channels x (the shortest channel's length), each channel starting 98 samples before its
         (rounded) artifact peak. The input isn't changed
@@ -419,8 +422,13 @@ def state_window(state, activity_value, fs, deartifacted=True):
     activity_value: activity (0 to 1) at the stretch's first sample; only LONG uses it
     fs: sampling freq in Hz
     deartifacted: True for de-artifacted data (Sarah's longer ARTIFACT window), False for the not-de-artifacted branch
-    Returns: window (a whole number of samples, odd at our rate), order. At very low rates (e.g. 5 kHz) the order + 2
-    minimum can make it even, as in Sarah's code; MATLAB's sgolayfilt would refuse that window, scipy's runs it.
+    Returns: window (a whole number of samples, always odd), order. Where her order + 2 minimum lands on an even
+    number (4 for order 2: SHORT and ARTIFACT at 10 kHz, the not-de-artifacted ARTIFACT at 20-25 kHz), the window is
+    5. Her order of steps would leave 4: MATLAB's sgolayfilt refuses an even window (she only ran 48.8 kHz, where it
+    can't happen), and scipy's runs it but fits around the point half a sample after the one it writes, so inside
+    that stretch the signal would come out 0.5 samples early (review 2026-12-10; the cortical 10 kHz and crosstalk
+    24 kHz recordings). A stretch of exactly 4 samples, filtered before, is now shorter than the window and left as
+    it is, like every shorter stretch.
     Raises ValueError for any other state.
     """
     #the starting window and order for each state (her w_long, w_short, w_artifact and p_*)
@@ -443,6 +451,8 @@ def state_window(state, activity_value, fs, deartifacted=True):
     if window%2 == 0: #odd, so the window has a middle sample
         window += 1
     window = max(window,order+2) #enough points for the fit
+    if window%2 == 0: #order + 2 can be even (4 for order 2): an even window would move the stretch half a sample early
+        window += 1
     return window, order
 
 

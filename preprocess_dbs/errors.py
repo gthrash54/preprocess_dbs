@@ -403,6 +403,16 @@ class ConditionLeftOut(ErnaWarning):
                  "and the demean windows, and any artifact peaks passed in for the trim")
 
 
+class AlignedToOtherFeature(ErnaWarning):
+    """A de-artifacted condition locked onto a different feature of the template than the single pulse did (its
+    aligned peak sits more than 2 samples from the single's), e.g. a trough where the single locked onto a peak. Every
+    condition is trimmed on the single's aligned peak, so that row's time 0 is off its own matched feature, and its
+    template subtraction may be off too (pipeline.clean_conditions). Hers selects features the same way, silently."""
+    code = "W503"
+    next_step = ("look at the row's de-artifacted and not-de-artifacted waveforms for that condition; leave its "
+                 "latencies out if the artifact wasn't removed")
+
+
 class ArtifactLagUnclear(ErnaWarning):
     """The cortical path couldn't find a clear artifact peak 0 to 1 ms after the markers on the lead (its peak isn't
     5 times the quiet stretch before the marker), so time 0 falls back on the pulse audit's first artifact step."""
