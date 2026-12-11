@@ -155,6 +155,9 @@ def condition_windows(times, labels, max_gap=2.0, pair_tail=None):
             end = (times[k+1] - times[k]) - 0.0001 + pair_tail
             if next_row < len(times) and times[next_row] - times[k] <= max_gap:
                 end = min(end, times[next_row] - times[k] - 0.0002)
+            if end <= 0: #a next pulse less than 0.2 ms away, as below
+                too_close.add(label)
+                continue
             if label not in windows or end < windows[label]:
                 windows[label] = end
             continue
@@ -175,7 +178,8 @@ def condition_windows(times, labels, max_gap=2.0, pair_tail=None):
     for label in too_close:
         windows.pop(label, None)
     if too_close:
-        warnings.warn(f"no window for {sorted(too_close)}: one of their pulses has a next pulse less than 0.1 ms away")
+        warnings.warn(f"no window for {sorted(too_close)}: one of their pulses has a next pulse less than 0.1 ms away "
+                      "(0.2 ms from a pair's first pulse)")
     wanted = {label for label in labels if label and _pair_position(label) != 2}
     missing = sorted(wanted - set(windows) - too_close)
     if missing:

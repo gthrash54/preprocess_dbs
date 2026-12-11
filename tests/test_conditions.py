@@ -44,3 +44,14 @@ def test_fixed_pair_window_never_runs_into_the_next_pulse():
     times = np.array([1.0, 1.00193, 1.03, 1.2]) #next pulse only 30 ms after the pair
     labels = ["paired_1.93_1", "paired_1.93_2", "single", ""]
     assert condition_windows(times, labels, pair_tail=doubled_pair_tail)["paired_1.93_1"] == pytest.approx(0.03 - 0.0002)
+
+
+@pytest.mark.parametrize("pair_tail", [None, doubled_pair_tail])
+def test_a_pair_whose_next_pulse_is_too_close_has_no_window(pair_tail):
+    #a next pulse 0.15 ms after the pair's first pulse leaves no window (0.2 ms before it): the pair is dropped with a
+    #warning, for doubled-period patients as for the rest (before, their window came out negative)
+    times = np.array([1.0, 1.00008, 1.00015, 1.10015])
+    labels = ["paired_0.08_1", "paired_0.08_2", "single", "single"]
+    with pytest.warns(UserWarning, match="no window for"):
+        windows = condition_windows(times, labels, pair_tail=pair_tail)
+    assert "paired_0.08_1" not in windows and windows["single"] == pytest.approx(0.1 - 0.0001)

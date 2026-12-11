@@ -10,6 +10,9 @@ Accuracy review (F2, 2026-12-10):
   in NaN); a location too short to trim is left out alone. Crosstalk (`crosstalk.clean_crosstalk`) too since
   2026-12-11: it still cut both leads to one length, and its measures now skip a lead's NaN tail. Cortical passes its
   locations as well (no change: every row trims at the same sample)
+- Guards from Carbon r7 (no current block affected): `epoch.condition_windows` drops a doubled-period pair
+  (uh3001, uh3006) whose next pulse is under 0.2 ms away, as for everyone else (its window came out negative);
+  `stage2.deartifact_run` defaults to volts (scale 1e-6), as `make_template` and `deartifact_condition`
 - `clean_conditions` lists the conditions each branch left out (`"dropped"`); `run_block` reports a measured
   branch's dropped dbs_bipolar conditions, so that block is "partial" with the reason, not "done"
 - `postprocess.state_window`: every Savitzky-Golay window is odd (her order + 2 minimum could leave 4 at 10-25 kHz,

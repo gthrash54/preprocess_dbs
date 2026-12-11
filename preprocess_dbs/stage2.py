@@ -503,12 +503,13 @@ def _pair_isi(condition: str):
     return float(condition[len("pair_isi"):].replace("dot", "."))
 
 
-def deartifact_run(averages: dict, fs: float, study_id: str, scale: float = 1.0, skip_pairs: bool = True) -> dict:
+def deartifact_run(averages: dict, fs: float, study_id: str, scale: float = 1e-6, skip_pairs: bool = True) -> dict:
     """
     Her DEA routing (DEA:66-161, 420-609) over one run's averages of one output: the single (or her stand-in), the
     template from the pairs under ABSREF_MAX_MS, then every condition: rest and sham singles copied, uh3 pairs at
     SKIPPED_PAIRS_MS left out (skip_pairs), the rest de-artifacted
-    Input: averages: {condition: channels x samples}; study_id; scale: data units per uV (1e-6 for volts)
+    Input: averages: {condition: channels x samples}; study_id; scale: data units per uV (1e-6 for volts, the
+        default, as make_template)
     Returns: {"data": {condition: channels x samples}, "shift": {condition: shift}, "status": "ok" or why there is no
         de-artifacted branch, "left_out": {condition: why}, "single": the condition used as the single, "delays"}
     The run's polarity is one group: 3000 uA cathodic, or unknown where the stimulator file didn't match; zero-amplitude
