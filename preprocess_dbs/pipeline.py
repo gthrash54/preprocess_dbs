@@ -1157,9 +1157,9 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
             the single's peak after its alignment shift, for every condition,
         "detrend": {branch: {condition: [choice per row]}}: "none", "linear", "quadratic", or None for a NaN row,
         "left_out": {branch: {condition: {channel: reason}}}, every NaN row and why,
-        "dropped": {branch: {condition: reason}}, every condition of averages that isn't in that branch's output (too
-            short to align, trim or crop), so a branch can be "ok" and still have lost conditions (run_block reports
-            them),
+        "dropped": {branch: {condition: reason}}, the conditions of averages a branch that ran left out (too short to
+            align, trim or crop), so a branch can be "ok" and still have lost conditions (run_block reports them). A
+            branch that didn't run at all (e.g. no refractory pair) says so in "status" instead,
         "status": {branch: "ok", or why the branch didn't run or gave nothing (every condition or row left out)}
     }
     Warns ChannelsLeftOut (W501) for NaN rows (a lead or strip too short to trim or crop is NaN rows too, when another
