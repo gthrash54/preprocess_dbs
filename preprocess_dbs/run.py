@@ -230,7 +230,8 @@ def run_one(input_path, cases_dir, out_dir, crop_ms=None, force=False, code=None
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always") #check_block keeps its own; the warnings of a run aren't printed per block
             report = check_block(input_path, cases_dir)
-        raised = caught #the few that check_block doesn't record itself
+        #check_block records its own warnings as text; with the few it doesn't, they stand until the run starts
+        raised = list(report.get("warnings", [])) + list(caught)
         if report["kind"] == "missing": #no file at that path: a wrong path in the list, not an answer about a block
             raise FileNotFoundError(f"no file at {input_path}")
         facts = report["facts"]
@@ -262,15 +263,14 @@ def run_one(input_path, cases_dir, out_dir, crop_ms=None, force=False, code=None
             #not runnable: its answer is written down, so the next run skips it until the configuration changes
             result = {"status": "refused", "code": report["code"], "reason": report["reason"],
                       "block": report["block"], "segments": {}, "run": run}
-            #check_block records its own warnings as text: its coded ones come from its report
-            raised = list(report.get("warnings", [])) + list(caught)
         row["warnings"] = result["run"]["warnings"] = warning_codes(raised)
         write_block(result, out, outputs=WRITTEN_OUTPUTS.get(profile, DEFAULT_OUTPUTS))
         row.update(status=result["status"], code=result["code"] or "", reason=result["reason"])
     except Exception as error: #a crash: reported with where it happened, no file, the run goes on
         where = traceback.extract_tb(error.__traceback__)[-1]
         row.update(status="crashed", code=type(error).__name__,
-                   reason=f"{error} ({Path(where.filename).name}:{where.lineno})", warnings=warning_codes(raised))
+                   reason=f"{error} ({Path(where.filename).name}:{where.lineno})",
+                   warnings=warning_codes(getattr(error, "check_warnings", []) + list(raised)))
     finally:
         row["seconds"] = round(time.time() - start, 1)
     return row

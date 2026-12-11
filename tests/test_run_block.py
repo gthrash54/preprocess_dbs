@@ -226,4 +226,4 @@ def test_a_stimulated_lead_with_fewer_than_4_contacts_left_is_refused(made_up, t
     if code:
         assert (result["status"], result["code"]) == ("refused", code) and "3 contact(s) left" in result["reason"]
     else:
-        assert result["code"] != "E303", result["reason"]
+        assert result["status"] in ("done", "partial"), result["reason"]

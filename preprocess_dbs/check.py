@@ -267,6 +267,10 @@ def check_block(path, cases_dir=None) -> dict:
         except errors.ErnaError as error:
             report.update(status="waiting" if isinstance(error, errors.ProfileNotBuilt) else "refused",
                           code=error.code, reason=error.message, next_step=error.next_step)
+        except Exception as error:
+            #a crash: the warnings so far go with it, so run.run_one can still report them
+            error.check_warnings = [str(w.message) for w in caught]
+            raise
     report["warnings"] = [str(w.message) for w in caught]
     return report
 

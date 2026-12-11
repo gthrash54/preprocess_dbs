@@ -1527,8 +1527,11 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
     #her preprocess.m:195-201: a block whose stimulated lead has fewer than 4 contacts left once the do-not-use ones are
     #out is skipped ("if contacts 2-3-4 aren't in the brain, then we aren't stimulating the brain"). Hers counts any 4
     #of the lead's 8, as here; whether it should ask for 2, 3 and 4 themselves is open (notes_for_walker.md)
+    if len(dnu) != len(standard):
+        raise errors.UnusableStream(f"stream {lfp[0]} has {len(standard)} channels but {len(dnu)} do-not-use flags")
     stim = f"lead{layout['stim_lead']}"
-    usable = [name for name, bad in zip(standard, dnu) if name.startswith(f"{stim}_c") and not bad]
+    contacts = {f"{stim}_c{k}" for k in range(1, 9)}
+    usable = [name for name, bad in zip(standard, dnu) if name in contacts and not bad]
     if len(usable) < 4:
         raise errors.TooFewLeadContacts(f"{stim}, the stimulated lead, has {len(usable)} contact(s) left once the "
                                         f"do-not-use ones are out ({', '.join(usable) or 'none'}); her code skips a "
