@@ -291,6 +291,23 @@ def test_conditions_that_cant_be_trimmed_or_aligned_are_left_out(made_up):
         clean_conditions(dict(averages, single=averages["single"].copy().crop(tmax=0.004)), gaps, FS)
 
 
+def test_a_left_out_condition_is_listed_as_dropped(made_up, cleaned):
+    #the branch stays "ok" (its other conditions are fine), but what it lost is in "dropped", with the reason
+    averages, _, gaps = made_up
+    assert cleaned["dropped"] == {"deartifacted": {}, "not_deartifacted": {}}
+    short = dict(averages, burst_2=averages["burst_2"].copy().crop(tmax=0.004))
+    with pytest.warns(errors.ConditionLeftOut):
+        out = clean_conditions(short, gaps, FS)
+    assert out["status"] == {"deartifacted": "ok", "not_deartifacted": "ok"}
+    for branch in BRANCHES:
+        assert "burst_2" not in out[branch] and "too short to align" in out["dropped"][branch]["burst_2"]
+    later = cleaned["peaks"]["deartifacted"]["single"].copy()
+    later[0] = averages["burst_1"].data.shape[1] + 50 #past the end of burst_1: it can't be trimmed
+    with pytest.warns(errors.ConditionLeftOut):
+        out = clean_conditions(averages, gaps, FS, peaks={"burst_1": later})
+    assert all("outside the" in out["dropped"][branch]["burst_1"] for branch in BRANCHES)
+
+
 def test_the_measured_gap_decides_the_refractory_pair(made_up):
     #the same averages with paired_0.45_1 measured at 0.52 ms (isi 0.42 ms, over her 0.4): no refractory pair, so no
     #de-artifacted branch. Its name still says 0.45
