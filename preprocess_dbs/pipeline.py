@@ -13,7 +13,7 @@ from preprocess_dbs.pulses import _pair_position
 from preprocess_dbs.epoch import average_segment, check_lead_in, condition_windows, LEAD_IN_S
 from preprocess_dbs.deartifact import raw_template
 from preprocess_dbs.deartifact import _measure_shift
-from preprocess_dbs.deartifact import deartifact_segment, check_gap
+from preprocess_dbs.deartifact import deartifact_segment, check_gap, gap_samples, is_refractory
 from preprocess_dbs.postprocess import trim_to_artifact, crop_and_demean, postprocess_channel
 from preprocess_dbs import conditions
 from preprocess_dbs.segment import split_by_stim_contact
@@ -548,7 +548,8 @@ def segment_block(h5_path, leads_in_place, profile="stage1"):
           stim4 (preprocess.m:361). Runs of very different size give a warning (split_by_stim_contact). Hers says
           nothing
         - rest is skipped, with a warning, when an impedance check is logged outside the recording. Hers has no check
-    Not done here: her skip of a block with fewer than 4 lead contacts left (preprocess.m:195-201), the switching
+    Not done here: her skip of a block with fewer than 4 lead contacts left (preprocess.m:195-201; run_block's front
+    does it, E303), the switching
     headstage of uh3002 and uh3003 (its contact changes are on the ChnA store, not in pauses), blocks split across
     files, and her hand fixes inside a file (for example the first 47 events of one uh3014 block, the first 25 of one
     uh3004 block and the last 16 of one uh3015 block).
@@ -873,6 +874,13 @@ def average_conditions(outputs: dict, segment: dict, times, labels, study_id: st
     a second-lead block or any other cohort: stage 2 and cortical stimulation stop earlier, at block_labels
     """
     _check_profile_lead_in(profile)
+    #epoch.average_condition's baseline is her 4 to 6 ms from the epoch start, written into it: a profile can't set
+    #another yet, and a setting the code doesn't follow would put the wrong window in the block's provenance
+    baseline_ms = setting(profile, "average_baseline_ms")
+    if not (isinstance(baseline_ms, (tuple, list)) and tuple(baseline_ms) == (4.0, 6.0)):
+        raise errors.WrongProfile(f"profile {profile!r} sets average_baseline_ms = {baseline_ms!r}; "
+                                  "epoch.average_condition subtracts the "
+                                  "mean of 4 to 6 ms from the epoch start, and that window isn't an argument yet")
     if not any(raw is not None for raw in outputs.values()):
         raise ValueError("outputs holds no signal (every entry is None): nothing to average")
     rows = np.asarray(segment["pulses"])
@@ -978,7 +986,7 @@ def prepare_raw_pair(pair, single, gap_s: float, fs: float):
     single: the single-pulse average, same channels in the same order
     gap_s: the pair's gap, onset to onset, in s (pair_gaps)
     fs: sampling rate in Hz
-    Returns: channels x (the shorter input's length - round(gap_s * fs)) samples
+    Returns: channels x (the shorter input's length - deartifact.gap_samples(gap_s, fs), MATLAB's round) samples
     Raises ValueError if gap_s isn't a positive number or leaves no samples
     Differences from Sarah's code:
         - the shift is round(gap * fs) samples. With r = round(isi * fs) and isi = gap - 0.1 ms (about 4.9 samples),
@@ -992,7 +1000,7 @@ def prepare_raw_pair(pair, single, gap_s: float, fs: float):
     #fails loudly: a NaN or zero gap would round to nonsense, and a gap as long as the epoch leaves nothing to keep
     if not (np.isfinite(gap_s) and gap_s > 0):
         raise ValueError(f"the pair's gap must be a positive number of seconds, not {gap_s}")
-    if round(gap_s * fs) >= min(pair.shape[1], single.shape[1]):
+    if gap_samples(gap_s, fs) >= min(pair.shape[1], single.shape[1]):
         raise ValueError(f"a {gap_s * 1000:.2f} ms gap is as long as the averages ({min(pair.shape[1], single.shape[1])} "
                          "samples): nothing is left after the shift")
     return raw_template(single, pair, gap_s, fs)
@@ -1165,15 +1173,20 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
     Warns ChannelsLeftOut (W501) for NaN rows (a lead or strip too short to trim or crop is NaN rows too, when another
     could be), ConditionLeftOut (W502) for a condition that can't be aligned (shorter than the 2 ms + 4.5 ms alignment
     window), trimmed or cropped, and AlignedToOtherFeature (W503) for a de-artifacted row that locked onto another
-    template feature than the single's (more than 2 samples away), so its time 0 is off its own feature. A segment without exactly one refractory pair (RefractoryPairCount, E501) gives "deartifacted": None and
-    the error's message as its status; the not-de-artifacted branch still runs.
-    Raises ValueError if averages has no "single", the single is too short to align, or a peaks entry has the wrong
-    length or a NaN/infinite value on a usable row; KeyError for a pair with no gap; WrongProfile (E105) for a profile
+    template feature than the single's (more than 2 samples away), so its time 0 is off its own feature. A segment
+    without exactly one refractory pair (RefractoryPairCount, E501; a refractory pair too short to align still counts,
+    and stops the branch) gives "deartifacted": None and the error's message as its status; the not-de-artifacted
+    branch still runs.
+    Raises ValueError if averages has no "single", a condition's name isn't single, burst_N, burstprobes_N or a pair's
+    paired_<gap in ms, e.g. 0.45>_1, the single is too short to align, or a peaks entry has the wrong length or a NaN/infinite value on
+    a usable row (a peak outside the alignment window isn't refused: the argument is for her saved peaks, which sit
+    inside it); KeyError for a pair with no gap; WrongProfile (E105) for a profile
     this can't run; EpochStartMismatch (E401) for a profile whose t0_ms isn't -2 or an average that doesn't start
     2 ms before its pulse at fs
     Differences from Sarah's code:
         - a channel that is NaN or flat in any condition is a NaN row in every condition, with its reason. Hers has no
-          check: NaN spreads or the run stops
+          check: NaN spreads or the run stops. Only the conditions long enough to align are read for this: a very
+          short average (a few samples) would make every channel look flat
         - de-artifacted conditions are trimmed on the single pulse's peaks after the single was moved onto the
           template (hers: each condition's own, measured before it was moved; notes_for_walker.md, post-processing)
     """
@@ -1186,6 +1199,11 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
     _check_profile_lead_in(profile)
     if "single" not in averages:
         raise ValueError("clean_conditions needs the single-pulse average: both branches subtract or align to it")
+    #a pair is subtracted and shifted, everything else isn't: a name of neither kind can't be cleaned right
+    #(classify_pulses makes only these; the lab's "CHECK" pairs come out unlabelled)
+    unknown = [name for name in averages if not re.fullmatch(r"single|burst_\d+|burstprobes_\d+|paired_\d+(\.\d+)?_1", name)]
+    if unknown:
+        raise ValueError(f"conditions clean_conditions can't tell a pair from a single by: {', '.join(unknown)}")
     #de-artifacting and post-processing count their windows from a start 2 ms before the stim
     check_lead_in(averages, fs, "clean_conditions")
     for name in averages:
@@ -1201,7 +1219,7 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
     def usable_length(name):
         n = averages[name].data.shape[1]
         if name.startswith("paired_"):
-            n = min(n, averages["single"].data.shape[1]) - round(gaps[name] * fs)
+            n = min(n, averages["single"].data.shape[1]) - gap_samples(gaps[name], fs)
         return n
     too_short = [name for name in averages if usable_length(name) < shortest]
     if "single" in too_short:
@@ -1217,6 +1235,9 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
     types = single.get_channel_types(picks=picks)
     info = mne.pick_info(single.info, picks)
     tmin = -round(0.002 * fs) / fs
+    #her refractory pairs are found before anything is aligned (deartifact.m:145-155): a refractory pair too short to
+    #align still counts, so the template can't come silently from another one (Codex r2#7)
+    short_refractory = [name for name in too_short if name.startswith("paired_") and is_refractory(gaps[name])]
     out = {"deartifacted": None, "not_deartifacted": {}, "peaks": {}, "detrend": {}, "left_out": {}, "status": {},
            "dropped": {branch: {name: f"fewer than {shortest} samples (pairs: after the shift), too short to align"
                                 for name in too_short} for branch in ("deartifacted", "not_deartifacted")}}
@@ -1236,6 +1257,9 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
     #each branch's cleaned rows and their own peaks; a missing refractory pair stops only the de-artifacted branch
     branches = {}
     try:
+        if short_refractory:
+            raise errors.RefractoryPairCount(f"the refractory pair {', '.join(short_refractory)} is too short to align, "
+                                             "so the template can't be built from the one refractory pair")
         templated, measured, shifts = deartifact_segment(kept, fs, blank=setting(profile, "blank_template"),
                                                          gaps=gaps, return_shifts=True)
         #every condition was moved onto the template, the single too (by its own small shift, more with her blanking,
@@ -1496,9 +1520,22 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
         g = f["streams"][lfp[0]]
         standard, _ = _stream_names(g, lfp[0])
         start, fs, n = float(g.attrs.get("start_time", 0.0)), float(g.attrs["fs"]), g["data"].shape[1]
+        dnu = g["channel_dnu"][:] if "channel_dnu" in g else np.zeros(len(standard), dtype=np.int8)
     missing = [f"{lead}_c{k}" for lead in layout["leads"] for k in range(1, 9) if f"{lead}_c{k}" not in standard]
     if missing:
         raise errors.UnusableStream(f"stream {lfp[0]} lacks lead contacts {missing}")
+    #her preprocess.m:195-201: a block whose stimulated lead has fewer than 4 contacts left once the do-not-use ones are
+    #out is skipped ("if contacts 2-3-4 aren't in the brain, then we aren't stimulating the brain"). Hers counts any 4
+    #of the lead's 8, as here; whether it should ask for 2, 3 and 4 themselves is open (notes_for_walker.md)
+    if len(dnu) != len(standard):
+        raise errors.UnusableStream(f"stream {lfp[0]} has {len(standard)} channels but {len(dnu)} do-not-use flags")
+    stim = f"lead{layout['stim_lead']}"
+    contacts = {f"{stim}_c{k}" for k in range(1, 9)}
+    usable = [name for name, bad in zip(standard, dnu) if name in contacts and not bad]
+    if len(usable) < 4:
+        raise errors.TooFewLeadContacts(f"{stim}, the stimulated lead, has {len(usable)} contact(s) left once the "
+                                        f"do-not-use ones are out ({', '.join(usable) or 'none'}); her code skips a "
+                                        "block with fewer than 4")
     end = start + n / fs
     for seg_name, segment in layout["segments"].items():
         if segment["t1"] < start or segment["t2"] > end:

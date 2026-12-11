@@ -87,7 +87,9 @@ def condition_windows(times, labels, max_gap=2.0, pair_tail=None):
         Not stim_times(), which can drop pulses (unconfirmed, other voices) whose artifacts are still in the signal
     labels: the labels from classify_pulses or label_by_timing, one per row of the same stim table
     max_gap: a gap longer than this (seconds, default 2) is a pause, not a next pulse (14 s and 21 s between stim contacts
-        in uh3021), so the pulse before it is skipped like the last pulse of the table
+        in uh3021), so it doesn't set the condition's window, like the last pulse of the table. The pulse before a
+        pause is still averaged with its condition's window (average_segment epochs every labelled pulse), as her
+        parse.m:443-451 cuts an epoch for every labelled event
     pair_tail: None (default), or the fixed time in seconds to keep after a pair's second pulse instead of running to the
         next pulse: conditions.doubled_pair_tail for uh3001/uh3006, as the lab does (parse.m:261-263). Never runs past
         0.2 ms before the next pulse

@@ -398,3 +398,27 @@ def test_a_gap_under_one_sample_is_e503(made_up):
         clean_conditions(averages, {**gaps, pair: 0.0}, FS)
     with pytest.raises(errors.BadPairGap):
         raw_conditions(averages, {**gaps, pair: float("nan")}, FS)
+
+
+def test_a_refractory_pair_too_short_to_align_still_counts(made_up):
+    #her refractory pairs are found before anything is aligned: a second refractory pair that's too short mustn't
+    #leave the other to build the template unnoticed. The not-de-artifacted branch still runs
+    averages, _, gaps = made_up
+    second = averages["paired_0.45_1"].copy().crop(tmax=0.004)
+    with pytest.warns(errors.ConditionLeftOut):
+        out = clean_conditions(dict(averages, **{"paired_0.30_1": second}), dict(gaps, **{"paired_0.30_1": 0.0003}),
+                               FS)
+    assert out["deartifacted"] is None
+    assert "paired_0.30_1 is too short to align" in out["status"]["deartifacted"]
+    assert out["status"]["not_deartifacted"] == "ok" and "single" in out["not_deartifacted"]
+
+
+def test_a_condition_that_isnt_a_pair_single_burst_or_probe_is_refused(made_up):
+    #a pair is subtracted and shifted, the rest aren't: an unknown name (the lab's "CHECK") can't be cleaned right
+    averages, _, gaps = made_up
+    with pytest.raises(ValueError, match="CHECK"):
+        clean_conditions(dict(averages, CHECK=averages["burst_1"]), gaps, FS)
+    #a pair's name needs a number for its gap
+    with pytest.raises(ValueError, match="paired_CHECK_1"):
+        clean_conditions(dict(averages, paired_CHECK_1=averages["paired_0.45_1"]), dict(gaps, paired_CHECK_1=0.00045),
+                         FS)

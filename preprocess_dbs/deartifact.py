@@ -6,6 +6,27 @@ from preprocess_dbs import errors
 from preprocess_dbs.epoch import check_lead_in
 
 
+def gap_samples(gap_s, fs):
+    """
+    A pair's gap in whole samples, rounded as MATLAB's round (a half rounds away from zero, where Python's round goes to
+    the even neighbor). A measured gap is a median over the segment's pairs, so it can land on half a sample when an even number
+    of pairs splits between two sample counts (accuracy review 2026-12-10, Codex r2#5); every gap shift rounds here
+    Input: gap_s: the gap in s (or her isi, the gap less 0.1 ms, which is negative for a gap under 0.1 ms), fs: sample
+        rate in Hz
+    Returns: an int (22 for 0.451 ms at 48.8 kHz)
+    """
+    x = gap_s * fs
+    return int(np.sign(x) * np.floor(abs(x) + 0.5))
+
+
+def is_refractory(gap_s):
+    """
+    True for a refractory pair: Sarah's isi (the gap less 0.1 ms, parse.m's msafterstim) under 0.4 ms
+    (deartifact.m:145-155). One rule for deartifact_segment's count and clean_conditions' check of short pairs
+    """
+    return gap_s * 1000 - 0.1 < 0.4
+
+
 def check_gap(name, gap_s, fs):
     """
     Checks one pair's measured gap before anything is shifted by it
@@ -15,7 +36,7 @@ def check_gap(name, gap_s, fs):
         the "template" the pair minus the single, artifact and all)
     """
     gap = float(gap_s)
-    if not (np.isfinite(gap) and round(gap * fs) >= 1):
+    if not (np.isfinite(gap) and gap_samples(gap, fs) >= 1):
         raise errors.BadPairGap(f"{name}'s measured gap is {gap!r} s, not a positive gap of at least one sample at "
                                 f"{fs:g} Hz")
     return gap
@@ -38,11 +59,12 @@ def raw_template(single, pp1, gap_s, fs):
     n = min(single.shape[1], pp1.shape[1]) #the two averages can differ by a few samples: use the shorter length
     single = single[:, :n]
     pp1 = pp1[:, :n]
-    second_pulse_artifact = pp1 - single #A(t - gap): the second pulse's artifact, since it adds no brain response
-    gap_samples = int(round(gap_s *fs)) #the pair's gap in samples (22 for 0.451 ms at 48.8 kHz)
+    second_pulse_artifact = pp1.astype(float) - single #A(t - gap): the second pulse's artifact (as floats, so the
+    #fractional shifts later keep their decimals even for integer input), since it adds no brain response
+    shift = gap_samples(gap_s, fs) #the pair's gap in samples (22 for 0.451 ms at 48.8 kHz)
     #shift back by the true gap: keep everything from gap_samples on, so the artifact starts where the first pulse's did.
     #The lab shifts by round(isi*fs) - 1 with isi = gap - 0.1 ms, about 5 samples short (its alignment step absorbs most of it)
-    first_pulse_artifact = second_pulse_artifact[:, gap_samples:]
+    first_pulse_artifact = second_pulse_artifact[:, shift:]
     return first_pulse_artifact
 
 
@@ -93,7 +115,8 @@ def align_template(single, template, fs):
     shifts: one per channel, in samples (can be a fraction). Positive means the template's artifact came later than
         the single's and was moved earlier
     """
-    aligned = template.copy() #a copy, so filling it in below doesn't change the caller's template
+    aligned = template.astype(float) #a float copy: filling it in below doesn't change the caller's template, and the
+    #interpolated values keep their decimals even for an integer template
     shifts = [] #one shift per channel, filled in by the loop
     for ch in range(template.shape[0]):
         #how far the template's artifact is from the single's (positive = the template is later)
@@ -130,7 +153,7 @@ def blank_template(template,gap_s,fs,blank=True):
     isi = gap_s - 0.0001 #Sarah's isi is the gap minus 0.1 ms (parse.m's msafterstim)
     #how many samples to flatten: the isi, plus 0.35 ms, plus 1 because her start:end range includes both ends
     #(gap 0.451 ms: 17 + 17 + 1 = 35)
-    length = round(isi*fs) + round(0.00035*fs) +1
+    length = gap_samples(isi, fs) + round(0.00035*fs) +1 #isi rounded as MATLAB's round
     template = template.copy() #work on a copy so the caller's template isn't changed
     #fill value: each channel's own mean over samples 0 to start, including start (her 1:98), the 2 ms before the stim.
     #keepdims keeps it a column (channels x 1), so each row gets its own mean in the next line
@@ -170,7 +193,8 @@ def subtract_template(data,template, fs, single=None, gap_s=None):
         #pair: minus the single, shifted back by the gap, exactly what raw_template does (a new array)
         data = raw_template(single, data, gap_s, fs)
     else:
-        data = data.copy() #not a pair: a copy, so filling it in below doesn't change the caller's data
+        data = data.astype(float) #not a pair: a float copy, so filling it in below doesn't change the caller's data
+        #and the shifted values keep their decimals
     #line the data up with the template, one channel at a time
     shifts = []
     peaks = []
@@ -225,7 +249,8 @@ def deartifact_segment(averages, fs, blank=True, *, gaps, return_shifts=False):
         (subtract_template's), positive = the data was moved later
     Raises errors.RefractoryPairCount (E501) if there isn't exactly one refractory pair, errors.EpochStartMismatch
         (E401) if an average doesn't start 2 ms before its pulse at fs (every window here counts from there), KeyError
-        if a pair has no gap in gaps, errors.BadPairGap (E503) for a gap that isn't finite or is under one sample
+        if a pair has no gap in gaps, errors.BadPairGap (E503) for a gap that isn't finite or is under one sample,
+        ValueError if a condition's channels aren't the single's in the same order (rows are matched by position)
     """
     #every window below counts samples from the epoch start, the stim at round(0.002 * fs)
     check_lead_in(averages, fs, "deartifact_segment")
@@ -235,11 +260,15 @@ def deartifact_segment(averages, fs, blank=True, *, gaps, return_shifts=False):
         if name not in gaps:
             raise KeyError(f"no measured gap for {name}")
         return check_gap(name, gaps[name], fs)
+    #rows are matched by position and named from the single: every condition must hold the single's channels in its order
+    for name, evoked in averages.items():
+        if evoked.ch_names != averages["single"].ch_names:
+            raise ValueError(f"{name}'s channels aren't the single's, in the same order: rows are matched by position")
     # find the refractory pair
     refractory_pair = []
     for name in averages: #each conditions name ie single, paired_0.45_1
         if name.startswith("paired_"): # only pull pairs
-            if gap_s(name) * 1000 - 0.1 < 0.4: #sarah's isi used gap-0.1 as the isi, refractory if <0.4ms
+            if is_refractory(gap_s(name)): #sarah's isi used gap-0.1 as the isi, refractory if <0.4ms
                 refractory_pair.append(name) #keep its name
     if len(refractory_pair) != 1: # need exactly one to build the template
         raise errors.RefractoryPairCount(f"needs exactly one refractory pair (isi<0.4), found {refractory_pair}")

@@ -216,3 +216,15 @@ def test_a_stim_table_that_cannot_be_read_is_refused(made_up, tmp_path, table):
         warnings.simplefilter("ignore")
         result = run_block(copy, cases, profile="crosstalk")
     assert (result["status"], result["code"]) == ("refused", "E119"), result["reason"]
+
+
+def test_the_run_keeps_w104_in_its_report_and_block_file(version_6, monkeypatch, tmp_path):
+    #a run hides warnings as it goes: a block whose bad channels aren't known must still say so where it's read later
+    from preprocess_dbs.block_file import read_block
+    from preprocess_dbs.run import run_one
+    path, _ = version_6
+    monkeypatch.setattr(crosstalk, "SEQUENCE", CONDITIONS[:3] * 2)
+    cases = _cases(tmp_path / "a", dnu_rows=(("other_block", "ecog_a1"),))
+    row = run_one(path, cases, tmp_path / "out", code={"commit": "abc123", "release": "preliminary"})
+    assert row["status"] == "done" and "W104" in row["warnings"].split("; ")
+    assert read_block(row["output"])["provenance"]["warnings"] == row["warnings"]

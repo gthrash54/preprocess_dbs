@@ -328,3 +328,42 @@ def test_deartifact_segment_refuses_an_average_not_starting_2_ms_before():
                 for n, e in _fake_averages().items()}
     with pytest.raises(errors.EpochStartMismatch, match=r"\[E401\] deartifact_segment"):
         deartifact_segment(averages, FS, gaps=_SEG_GAPS)
+
+
+def test_gap_samples_rounds_a_half_up_as_matlab():
+    #a median over an even number of pairs can land on half a sample. MATLAB's round takes 20.5 to 21, Python's to 20
+    fs = 1024.0 #powers of two, so x.5 / fs * fs is exactly x.5
+    assert [deartifact.gap_samples(x / fs, fs) for x in (20.5, 21.5, 22.0, 22.49)] == [21, 22, 22, 22]
+    #away from zero for a negative isi too (a gap under 0.1 ms): -2.5 to -3, as MATLAB
+    assert deartifact.gap_samples(-2.5 / fs, fs) == -3
+    single, pp1, A = _fake_pair()
+    assert raw_template(single[None], pp1[None], 20.5 / fs, fs).shape == (1, 600 - 21)
+    #and the refractory rule both callers share: isi = gap - 0.1 ms, refractory under 0.4 ms
+    assert deartifact.is_refractory(0.00045) and not deartifact.is_refractory(0.00052)
+
+
+def test_integer_input_keeps_the_fractional_shift():
+    #the interpolated samples go into a float copy, not back into an integer array
+    t = np.arange(600.0)
+    single = np.round(100 * np.exp(-((t - 118) / 4) ** 2) + t / 60)[None]
+    template = np.round(100 * np.exp(-((t - 120.7) / 4) ** 2) + t / 60)[None]
+    as_int, _ = align_template(single.astype(int), template.astype(int), FS)
+    as_float, _ = align_template(single, template, FS)
+    assert as_int.dtype == float and np.allclose(as_int, as_float)
+    data_int, _, _ = subtract_template(template.astype(int), as_float, FS)
+    data_float, _, _ = subtract_template(template, as_float, FS)
+    assert np.allclose(data_int, data_float)
+
+
+def test_deartifact_segment_refuses_a_condition_with_its_channels_in_another_order():
+    #rows are matched by position and named from the single: a reordered condition would swap channel names
+    averages = _fake_averages()
+    averages["burst_1"] = averages["burst_1"].copy().reorder_channels(list(reversed(averages["burst_1"].ch_names)))
+    with pytest.raises(ValueError, match="burst_1's channels aren't the single's"):
+        deartifact_segment(averages, FS, gaps=_SEG_GAPS)
+    #a refractory pair missing channels is refused the same way, before its rows are read for the template (two
+    #dropped, so reading the single's row positions in it would fail some other way first)
+    averages = _fake_averages()
+    averages["paired_0.45_1"] = averages["paired_0.45_1"].copy().drop_channels(averages["single"].ch_names[1:3])
+    with pytest.raises(ValueError, match="paired_0.45_1's channels aren't the single's"):
+        deartifact_segment(averages, FS, gaps=_SEG_GAPS)

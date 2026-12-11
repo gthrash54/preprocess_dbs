@@ -12,6 +12,17 @@ Accuracy review (F2, 2026-12-10):
   branch's dropped dbs_bipolar conditions, so that block is "partial" with the reason, not "done"
 - `postprocess.state_window`: every Savitzky-Golay window is odd (her order + 2 minimum could leave 4 at 10-25 kHz,
   half a sample early in scipy)
+- A pair's gap rounds to samples as MATLAB's round (`deartifact.gap_samples`; a median gap can land on half a
+  sample). A refractory pair too short to align still counts toward her one refractory pair, so the de-artifacted
+  branch stops rather than build its template from another (`deartifact.is_refractory`). `clean_conditions` refuses
+  a condition name that isn't single, burst, probe or pair; `deartifact_segment` refuses a condition whose channels
+  aren't the single's in the same order; integer input keeps its fractional shifts. `average_conditions` refuses a
+  profile whose `average_baseline_ms` isn't the 4 to 6 ms `epoch.average_condition` uses (E105)
+- The run keeps each block's coded warnings (`run.warning_codes`, e.g. "W104; W201 x3") in its report row and block
+  file (`provenance.warnings`); before, they were hidden, so a block whose bad channels aren't known (W104) left no trace.
+  A crash keeps the warnings raised before it; a skipped block reports its file's
+- Her skip of a stage 1 block whose stimulated lead has fewer than 4 contacts left after the do-not-use ones
+  (preprocess.m:195-201) is now in `run_block`'s front: refused E303 (`errors.TooFewLeadContacts`). Hers counts any 4
 
 ## 0.3.0 (crosstalk, cortical, stage 2)
 

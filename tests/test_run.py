@@ -112,6 +112,7 @@ def test_two_inputs_with_one_output_are_not_run(block, tmp_path):
     cases, out = _cases(tmp_path / "cases"), tmp_path / "out"
     report = run_many([block, twin], cases, out, code=CODE, echo=None)
     assert list(report["status"]) == ["crashed", "crashed"] and set(report["code"]) == {"OutputCollision"}
+    assert list(report["warnings"]) == ["", ""] #a collision row has the column too
     assert not (out / "synthetic").exists()
     #run alone, each is fine; with the rest of a manifest as others, the clash is still found
     assert list(run_many([twin], cases, out, code=CODE, echo=None)["status"]) == ["done"]
@@ -243,3 +244,66 @@ def test_code_state_reads_the_checkout(tmp_path):
     #a folder inside some other checkout (an installed copy in a .venv) isn't the package's own checkout
     (tmp_path / "inner").mkdir()
     assert code_state(tmp_path / "inner") == {"commit": "", "release": "unknown"}
+
+
+def test_warning_codes_count_each_code_once_in_order():
+    from preprocess_dbs import errors
+    from preprocess_dbs.run import warning_codes
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        errors.warn(errors.NoDoNotUseList, "a")
+        errors.warn(errors.UnlabelledPulses, "b")
+        errors.warn(errors.UnlabelledPulses, "c")
+        warnings.warn("an uncoded warning is left out")
+    assert warning_codes(caught) == "W104; W201 x2"
+    #check_block's texts carry their code in front
+    assert warning_codes(["[W104] x. Next step: y", "no code"]) == "W104"
+    assert warning_codes([]) == ""
+
+
+def test_a_refused_block_keeps_its_checks_warnings(block, tmp_path, monkeypatch):
+    #check_block records its warnings as text: a refusal's row and file carry their codes
+    real = run_module.check_block
+
+    def refused(*args, **kwargs):
+        report = real(*args, **kwargs)
+        report.update(status="refused", code="E202", reason="no labelled pulse",
+                      warnings=["[W104] no do-not-use row. Next step: add it", "[W501] unconfirmed rows"])
+        return report
+    monkeypatch.setattr(run_module, "check_block", refused)
+    row = run_one(block, _cases(tmp_path / "cases"), tmp_path / "out", code=CODE)
+    assert (row["status"], row["warnings"]) == ("refused", "W104; W501")
+    assert read_block(row["output"])["provenance"]["warnings"] == "W104; W501"
+
+
+def test_a_skipped_block_reports_its_files_warnings(block, tmp_path):
+    cases, out = _cases(tmp_path / "cases"), tmp_path / "out"
+    first = run_one(block, cases, out, code=CODE)
+    again = run_one(block, cases, out, code=CODE)
+    assert again["status"] == "skipped" and again["warnings"] == first["warnings"] != ""
+
+
+def test_a_crash_keeps_the_warnings_raised_before_it(block, tmp_path, monkeypatch):
+    from preprocess_dbs import errors
+    cases, out = _cases(tmp_path / "cases"), tmp_path / "out"
+
+    def crashes(*args, **kwargs):
+        errors.warn(errors.NoDoNotUseList, "made up")
+        raise RuntimeError("made-up crash")
+    monkeypatch.setattr(run_module, "run_block", crashes)
+    row = run_one(block, cases, out, force=True, code=CODE)
+    assert (row["status"], row["warnings"]) == ("crashed", "W104")
+
+    #a crash inside the check: its warnings so far come with the error
+    real = run_module.check_block
+
+    def check_crashes(*args, **kwargs):
+        def boom(*a, **k):
+            errors.warn(errors.NoDoNotUseList, "made up, in the check")
+            raise RuntimeError("made-up crash in the check")
+        monkeypatch.setattr(check_module, "_check_stage1", boom)
+        return real(*args, **kwargs)
+    from preprocess_dbs import check as check_module
+    monkeypatch.setattr(run_module, "check_block", check_crashes)
+    row = run_one(block, cases, out, force=True, code=CODE)
+    assert (row["status"], row["warnings"]) == ("crashed", "W104")

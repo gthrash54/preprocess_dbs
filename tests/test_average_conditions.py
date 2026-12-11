@@ -218,3 +218,12 @@ def test_saturated_epoch_count_skips_epochs_past_the_data_and_allows_a_sample():
         {"stream": "ecos", "channel": "lead1_c5", "start": 1.76, "end": 1.77}, #only in the dropped epoch
         {"stream": "ecos", "channel": "lead1_c6", "start": 1.30, "end": 1.398 - 0.5 / fs}]} #half a sample before the 1.4 s epoch
     assert _saturated_epochs(segment, times, labels, None, fs) == {"single": (1, ["lead1_c6"])}
+
+
+def test_a_profile_with_another_baseline_window_stops_averaging(stim2, monkeypatch):
+    #average_condition's 4 to 6 ms is written into it: another setting would be a window the code never used
+    from preprocess_dbs.pipeline import PROFILES
+    segment, outputs, times, labels = stim2
+    monkeypatch.setitem(PROFILES["stage1"], "average_baseline_ms", (1.0, 2.0))
+    with pytest.raises(errors.WrongProfile, match=r"\[E105\].*average_baseline_ms"):
+        average_conditions(outputs, segment, times, labels, "synthetic")
