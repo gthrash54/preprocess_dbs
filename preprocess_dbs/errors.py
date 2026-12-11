@@ -315,6 +315,15 @@ class NoUsablePair(ErnaError):
                  "bipolar signal for this lead")
 
 
+class TooFewLeadContacts(ErnaError):
+    """The stimulated lead has fewer than 4 contacts left once the do-not-use ones are out, so the block is skipped, as
+    Sarah's preprocess.m:195-201 ("if contacts 2-3-4 aren't in the brain, then we aren't stimulating the brain").
+    Hers counts any 4 of the lead's contacts (pipeline._stage1_front)."""
+    code = "E303"
+    next_step = ("check this lead's do-not-use contacts in the lab's sheet (cannula contacts are listed there). If they "
+                 "are right, the lead wasn't stimulating the brain in this block")
+
+
 class NoUsableEcog(ErnaWarning):
     """No ECoG pair or strip is usable, so the segment has no ECoG output (pipeline.preprocess_segment)."""
     code = "W301"

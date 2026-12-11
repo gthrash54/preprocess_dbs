@@ -361,8 +361,9 @@ def test_deartifact_segment_refuses_a_condition_with_its_channels_in_another_ord
     averages["burst_1"] = averages["burst_1"].copy().reorder_channels(list(reversed(averages["burst_1"].ch_names)))
     with pytest.raises(ValueError, match="burst_1's channels aren't the single's"):
         deartifact_segment(averages, FS, gaps=_SEG_GAPS)
-    #a refractory pair missing a channel is refused the same way, before its rows are read for the template
+    #a refractory pair missing channels is refused the same way, before its rows are read for the template (two
+    #dropped, so reading the single's row positions in it would fail some other way first)
     averages = _fake_averages()
-    averages["paired_0.45_1"] = averages["paired_0.45_1"].copy().drop_channels([averages["single"].ch_names[1]])
+    averages["paired_0.45_1"] = averages["paired_0.45_1"].copy().drop_channels(averages["single"].ch_names[1:3])
     with pytest.raises(ValueError, match="paired_0.45_1's channels aren't the single's"):
         deartifact_segment(averages, FS, gaps=_SEG_GAPS)

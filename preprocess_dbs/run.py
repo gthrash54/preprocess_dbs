@@ -225,10 +225,12 @@ def run_one(input_path, cases_dir, out_dir, crop_ms=None, force=False, code=None
     out_dir = Path(out_dir).resolve() #the report's output is absolute, so it can be found from any folder
     row = {"input": str(input_path), "output": "", "status": "crashed", "code": "", "reason": "", "warnings": "",
            "seconds": 0.0}
+    raised = [] #the warnings so far, kept for the row even if a step crashes
     try:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always") #check_block keeps its own; the warnings of a run aren't printed per block
             report = check_block(input_path, cases_dir)
+        raised = caught #the few that check_block doesn't record itself
         if report["kind"] == "missing": #no file at that path: a wrong path in the list, not an answer about a block
             raise FileNotFoundError(f"no file at {input_path}")
         facts = report["facts"]
@@ -240,17 +242,21 @@ def run_one(input_path, cases_dir, out_dir, crop_ms=None, force=False, code=None
         if out.resolve() == Path(input_path).resolve():
             raise ValueError(f"the block file would replace its own input {input_path}: choose another --out")
         if not force and is_complete(out, config):
-            row.update(status="skipped", reason="complete for this configuration")
+            #the file's own warnings: the run that wrote it raised them
+            with h5py.File(out, "r") as f:
+                kept = f.attrs.get("warnings", "")
+            row.update(status="skipped", reason="complete for this configuration",
+                       warnings=kept.decode() if isinstance(kept, bytes) else str(kept))
             return row
         run = {"profile": profile or "", "crop_ms": crop_ms, "input_file": Path(input_path).name,
                "settings": json.dumps(PROFILES.get(profile, {}), default=str, sort_keys=True),
                "input_clean_version": facts.get("clean_version") if report["kind"] == "cleaned" else None,
                "config_hash": config, **code}
         if report["status"] == "ready":
-            with warnings.catch_warnings(record=True) as ran:
+            #the run repeats the check's steps, and their warnings: the run's alone, so none counts twice
+            with warnings.catch_warnings(record=True) as raised:
                 warnings.simplefilter("always")
                 result = run_block(input_path, cases_dir, profile, crop_ms=crop_ms)
-            raised = ran #the run repeats the check's steps, and their warnings: these alone, so none counts twice
             result["run"].update(config_hash=config, **code)
         else:
             #not runnable: its answer is written down, so the next run skips it until the configuration changes
@@ -264,7 +270,7 @@ def run_one(input_path, cases_dir, out_dir, crop_ms=None, force=False, code=None
     except Exception as error: #a crash: reported with where it happened, no file, the run goes on
         where = traceback.extract_tb(error.__traceback__)[-1]
         row.update(status="crashed", code=type(error).__name__,
-                   reason=f"{error} ({Path(where.filename).name}:{where.lineno})")
+                   reason=f"{error} ({Path(where.filename).name}:{where.lineno})", warnings=warning_codes(raised))
     finally:
         row["seconds"] = round(time.time() - start, 1)
     return row
@@ -308,7 +314,8 @@ def run_many(paths, cases_dir, out_dir, crop_ms=None, force=False, code=None, ec
     for path in paths:
         if str(path) in taken:
             row = {"input": str(path), "output": taken[str(path)][0], "status": "crashed", "code": "OutputCollision",
-                   "reason": f"its block file would be the same as {', '.join(taken[str(path)][1])}'s", "seconds": 0.0}
+                   "reason": f"its block file would be the same as {', '.join(taken[str(path)][1])}'s", "warnings": "",
+                   "seconds": 0.0}
             rows.append(row)
             if echo:
                 echo(f"crashed  {row['code']} {row['input']}\n         {row['reason']}")

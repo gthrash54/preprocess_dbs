@@ -202,3 +202,28 @@ def test_a_condition_left_out_of_dbs_bipolar_makes_the_block_partial(made_up, tm
     assert result["reason"].count("left out burst_2 (fewer than") == 6 #3 segments x 2 branches
     assert set(result["measures"]["branch"]) == {"deartifacted", "not_deartifacted"}
     assert made_up[1]["status"] == "done" #the same block, nothing cut
+
+
+@pytest.mark.parametrize("bad, code", [(5, "E303"), (4, None)])
+def test_a_stimulated_lead_with_fewer_than_4_contacts_left_is_refused(made_up, tmp_path, bad, code):
+    #her preprocess.m:195-201 skips the block when fewer than 4 of the stimulated lead's contacts survive the
+    #do-not-use list: 5 marked leaves 3 (refused), 4 marked leaves 4 (runs)
+    import shutil
+    import h5py
+    path = tmp_path / "block.h5"
+    shutil.copy(made_up[0], path)
+    with h5py.File(path, "r+") as f:
+        g = f["streams"]["ecos"]
+        names = [x.decode() if isinstance(x, bytes) else str(x) for x in g["channel_names"][:]]
+        groups = [x.decode() if isinstance(x, bytes) else str(x) for x in g["channel_group"][:]]
+        rows = [i for i, group in enumerate(groups) if group == "lead1"][:bad]
+        dnu = g["channel_dnu"][:]
+        dnu[rows] = 1
+        g["channel_dnu"][...] = dnu
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_block(path, _cases(tmp_path / "cases"))
+    if code:
+        assert (result["status"], result["code"]) == ("refused", code) and "3 contact(s) left" in result["reason"]
+    else:
+        assert result["code"] != "E303", result["reason"]

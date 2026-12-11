@@ -260,9 +260,31 @@ def test_warning_codes_count_each_code_once_in_order():
     assert warning_codes([]) == ""
 
 
-def test_a_refused_block_keeps_its_checks_warnings(block, tmp_path):
-    #the row and the file both carry the codes, "" when none
+def test_a_refused_block_keeps_its_checks_warnings(block, tmp_path, monkeypatch):
+    #check_block records its warnings as text: a refusal's row and file carry their codes
+    real = run_module.check_block
+
+    def refused(*args, **kwargs):
+        report = real(*args, **kwargs)
+        report.update(status="refused", code="E202", reason="no labelled pulse",
+                      warnings=["[W104] no do-not-use row. Next step: add it", "[W501] unconfirmed rows"])
+        return report
+    monkeypatch.setattr(run_module, "check_block", refused)
+    row = run_one(block, _cases(tmp_path / "cases"), tmp_path / "out", code=CODE)
+    assert (row["status"], row["warnings"]) == ("refused", "W104; W501")
+    assert read_block(row["output"])["provenance"]["warnings"] == "W104; W501"
+
+
+def test_a_skipped_block_reports_its_files_warnings_and_a_crash_keeps_those_raised(block, tmp_path, monkeypatch):
+    from preprocess_dbs import errors
     cases, out = _cases(tmp_path / "cases"), tmp_path / "out"
-    row = run_one(block, cases, out, code=CODE)
-    assert isinstance(row["warnings"], str)
-    assert read_block(row["output"])["provenance"]["warnings"] == row["warnings"]
+    first = run_one(block, cases, out, code=CODE)
+    again = run_one(block, cases, out, code=CODE)
+    assert again["status"] == "skipped" and again["warnings"] == first["warnings"]
+
+    def crashes(*args, **kwargs):
+        errors.warn(errors.NoDoNotUseList, "made up")
+        raise RuntimeError("made-up crash")
+    monkeypatch.setattr(run_module, "run_block", crashes)
+    row = run_one(block, cases, out, force=True, code=CODE)
+    assert (row["status"], row["warnings"]) == ("crashed", "W104")

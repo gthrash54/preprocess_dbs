@@ -548,7 +548,8 @@ def segment_block(h5_path, leads_in_place, profile="stage1"):
           stim4 (preprocess.m:361). Runs of very different size give a warning (split_by_stim_contact). Hers says
           nothing
         - rest is skipped, with a warning, when an impedance check is logged outside the recording. Hers has no check
-    Not done here: her skip of a block with fewer than 4 lead contacts left (preprocess.m:195-201), the switching
+    Not done here: her skip of a block with fewer than 4 lead contacts left (preprocess.m:195-201; run_block's front
+    does it, E303), the switching
     headstage of uh3002 and uh3003 (its contact changes are on the ChnA store, not in pauses), blocks split across
     files, and her hand fixes inside a file (for example the first 47 events of one uh3014 block, the first 25 of one
     uh3004 block and the last 16 of one uh3015 block).
@@ -875,9 +876,10 @@ def average_conditions(outputs: dict, segment: dict, times, labels, study_id: st
     _check_profile_lead_in(profile)
     #epoch.average_condition's baseline is her 4 to 6 ms from the epoch start, written into it: a profile can't set
     #another yet, and a setting the code doesn't follow would put the wrong window in the block's provenance
-    if tuple(setting(profile, "average_baseline_ms")) != (4.0, 6.0):
-        raise errors.WrongProfile(f"profile {profile!r} sets average_baseline_ms = "
-                                  f"{setting(profile, 'average_baseline_ms')!r}; epoch.average_condition subtracts the "
+    baseline_ms = setting(profile, "average_baseline_ms")
+    if not (isinstance(baseline_ms, (tuple, list)) and tuple(baseline_ms) == (4.0, 6.0)):
+        raise errors.WrongProfile(f"profile {profile!r} sets average_baseline_ms = {baseline_ms!r}; "
+                                  "epoch.average_condition subtracts the "
                                   "mean of 4 to 6 ms from the epoch start, and that window isn't an argument yet")
     if not any(raw is not None for raw in outputs.values()):
         raise ValueError("outputs holds no signal (every entry is None): nothing to average")
@@ -1199,7 +1201,7 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
         raise ValueError("clean_conditions needs the single-pulse average: both branches subtract or align to it")
     #a pair is subtracted and shifted, everything else isn't: a name of neither kind can't be cleaned right
     #(classify_pulses makes only these; the lab's "CHECK" pairs come out unlabelled)
-    unknown = [name for name in averages if not re.fullmatch(r"single|burst_\d+|burstprobes_\d+|paired_\d+\.\d+_1", name)]
+    unknown = [name for name in averages if not re.fullmatch(r"single|burst_\d+|burstprobes_\d+|paired_\d+(\.\d+)?_1", name)]
     if unknown:
         raise ValueError(f"conditions clean_conditions can't tell a pair from a single by: {', '.join(unknown)}")
     #de-artifacting and post-processing count their windows from a start 2 ms before the stim
@@ -1518,9 +1520,19 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
         g = f["streams"][lfp[0]]
         standard, _ = _stream_names(g, lfp[0])
         start, fs, n = float(g.attrs.get("start_time", 0.0)), float(g.attrs["fs"]), g["data"].shape[1]
+        dnu = g["channel_dnu"][:] if "channel_dnu" in g else np.zeros(len(standard), dtype=np.int8)
     missing = [f"{lead}_c{k}" for lead in layout["leads"] for k in range(1, 9) if f"{lead}_c{k}" not in standard]
     if missing:
         raise errors.UnusableStream(f"stream {lfp[0]} lacks lead contacts {missing}")
+    #her preprocess.m:195-201: a block whose stimulated lead has fewer than 4 contacts left once the do-not-use ones are
+    #out is skipped ("if contacts 2-3-4 aren't in the brain, then we aren't stimulating the brain"). Hers counts any 4
+    #of the lead's 8, as here; whether it should ask for 2, 3 and 4 themselves is open (notes_for_walker.md)
+    stim = f"lead{layout['stim_lead']}"
+    usable = [name for name, bad in zip(standard, dnu) if name.startswith(f"{stim}_c") and not bad]
+    if len(usable) < 4:
+        raise errors.TooFewLeadContacts(f"{stim}, the stimulated lead, has {len(usable)} contact(s) left once the "
+                                        f"do-not-use ones are out ({', '.join(usable) or 'none'}); her code skips a "
+                                        "block with fewer than 4")
     end = start + n / fs
     for seg_name, segment in layout["segments"].items():
         if segment["t1"] < start or segment["t2"] > end:
