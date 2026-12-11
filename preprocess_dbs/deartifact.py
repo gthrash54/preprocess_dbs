@@ -8,13 +8,15 @@ from preprocess_dbs.epoch import check_lead_in
 
 def gap_samples(gap_s, fs):
     """
-    A pair's gap in whole samples, rounded as MATLAB's round (a half rounds up, where Python's round goes to the even
-    neighbor). A measured gap is a median over the segment's pairs, so it can land on half a sample when an even number
+    A pair's gap in whole samples, rounded as MATLAB's round (a half rounds away from zero, where Python's round goes to
+    the even neighbor). A measured gap is a median over the segment's pairs, so it can land on half a sample when an even number
     of pairs splits between two sample counts (accuracy review 2026-12-10, Codex r2#5); every gap shift rounds here
-    Input: gap_s: the gap in s (a measured, positive gap), fs: sample rate in Hz
+    Input: gap_s: the gap in s (or her isi, the gap less 0.1 ms, which is negative for a gap under 0.1 ms), fs: sample
+        rate in Hz
     Returns: an int (22 for 0.451 ms at 48.8 kHz)
     """
-    return int(np.floor(gap_s * fs + 0.5))
+    x = gap_s * fs
+    return int(np.sign(x) * np.floor(abs(x) + 0.5))
 
 
 def is_refractory(gap_s):
@@ -258,6 +260,10 @@ def deartifact_segment(averages, fs, blank=True, *, gaps, return_shifts=False):
         if name not in gaps:
             raise KeyError(f"no measured gap for {name}")
         return check_gap(name, gaps[name], fs)
+    #rows are matched by position and named from the single: every condition must hold the single's channels in its order
+    for name, evoked in averages.items():
+        if evoked.ch_names != averages["single"].ch_names:
+            raise ValueError(f"{name}'s channels aren't the single's, in the same order: rows are matched by position")
     # find the refractory pair
     refractory_pair = []
     for name in averages: #each conditions name ie single, paired_0.45_1
@@ -285,8 +291,6 @@ def deartifact_segment(averages, fs, blank=True, *, gaps, return_shifts=False):
     peaks = {} #{condition: each channel's artifact peak in Sarah's window}, for postprocess's trim later
     shifts = {} #{condition: each channel's alignment shift}, for return_shifts
     for name, evoked in averages.items(): #each condition's name and its Evoked together
-        if evoked.ch_names != averages["single"].ch_names: #rows are matched by position, and named from the single
-            raise ValueError(f"{name}'s channels aren't the single's, in the same order: rows are matched by position")
         data = evoked.data[picks] #this condition's DBS and ECoG rows
         if name.startswith("paired_"):
             #a pair: subtract_template also removes the single first and shifts back by this pair's own gap

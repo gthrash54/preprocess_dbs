@@ -334,6 +334,8 @@ def test_gap_samples_rounds_a_half_up_as_matlab():
     #a median over an even number of pairs can land on half a sample. MATLAB's round takes 20.5 to 21, Python's to 20
     fs = 1024.0 #powers of two, so x.5 / fs * fs is exactly x.5
     assert [deartifact.gap_samples(x / fs, fs) for x in (20.5, 21.5, 22.0, 22.49)] == [21, 22, 22, 22]
+    #away from zero for a negative isi too (a gap under 0.1 ms): -2.5 to -3, as MATLAB
+    assert deartifact.gap_samples(-2.5 / fs, fs) == -3
     single, pp1, A = _fake_pair()
     assert raw_template(single[None], pp1[None], 20.5 / fs, fs).shape == (1, 600 - 21)
     #and the refractory rule both callers share: isi = gap - 0.1 ms, refractory under 0.4 ms
@@ -358,4 +360,9 @@ def test_deartifact_segment_refuses_a_condition_with_its_channels_in_another_ord
     averages = _fake_averages()
     averages["burst_1"] = averages["burst_1"].copy().reorder_channels(list(reversed(averages["burst_1"].ch_names)))
     with pytest.raises(ValueError, match="burst_1's channels aren't the single's"):
+        deartifact_segment(averages, FS, gaps=_SEG_GAPS)
+    #a refractory pair missing a channel is refused the same way, before its rows are read for the template
+    averages = _fake_averages()
+    averages["paired_0.45_1"] = averages["paired_0.45_1"].copy().drop_channels([averages["single"].ch_names[1]])
+    with pytest.raises(ValueError, match="paired_0.45_1's channels aren't the single's"):
         deartifact_segment(averages, FS, gaps=_SEG_GAPS)

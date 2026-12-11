@@ -873,6 +873,12 @@ def average_conditions(outputs: dict, segment: dict, times, labels, study_id: st
     a second-lead block or any other cohort: stage 2 and cortical stimulation stop earlier, at block_labels
     """
     _check_profile_lead_in(profile)
+    #epoch.average_condition's baseline is her 4 to 6 ms from the epoch start, written into it: a profile can't set
+    #another yet, and a setting the code doesn't follow would put the wrong window in the block's provenance
+    if tuple(setting(profile, "average_baseline_ms")) != (4.0, 6.0):
+        raise errors.WrongProfile(f"profile {profile!r} sets average_baseline_ms = "
+                                  f"{setting(profile, 'average_baseline_ms')!r}; epoch.average_condition subtracts the "
+                                  "mean of 4 to 6 ms from the epoch start, and that window isn't an argument yet")
     if not any(raw is not None for raw in outputs.values()):
         raise ValueError("outputs holds no signal (every entry is None): nothing to average")
     rows = np.asarray(segment["pulses"])
@@ -1170,7 +1176,7 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
     and stops the branch) gives "deartifacted": None and the error's message as its status; the not-de-artifacted
     branch still runs.
     Raises ValueError if averages has no "single", a condition's name isn't single, burst_N, burstprobes_N or a pair's
-    paired_<gap>_1, the single is too short to align, or a peaks entry has the wrong length or a NaN/infinite value on
+    paired_<gap in ms, e.g. 0.45>_1, the single is too short to align, or a peaks entry has the wrong length or a NaN/infinite value on
     a usable row (a peak outside the alignment window isn't refused: the argument is for her saved peaks, which sit
     inside it); KeyError for a pair with no gap; WrongProfile (E105) for a profile
     this can't run; EpochStartMismatch (E401) for a profile whose t0_ms isn't -2 or an average that doesn't start
@@ -1193,7 +1199,7 @@ def clean_conditions(averages: dict, gaps: dict, fs: float, profile: str = "stag
         raise ValueError("clean_conditions needs the single-pulse average: both branches subtract or align to it")
     #a pair is subtracted and shifted, everything else isn't: a name of neither kind can't be cleaned right
     #(classify_pulses makes only these; the lab's "CHECK" pairs come out unlabelled)
-    unknown = [name for name in averages if not re.fullmatch(r"single|burst_\d+|burstprobes_\d+|paired_.+_1", name)]
+    unknown = [name for name in averages if not re.fullmatch(r"single|burst_\d+|burstprobes_\d+|paired_\d+\.\d+_1", name)]
     if unknown:
         raise ValueError(f"conditions clean_conditions can't tell a pair from a single by: {', '.join(unknown)}")
     #de-artifacting and post-processing count their windows from a start 2 ms before the stim

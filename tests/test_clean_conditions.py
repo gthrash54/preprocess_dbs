@@ -418,3 +418,7 @@ def test_a_condition_that_isnt_a_pair_single_burst_or_probe_is_refused(made_up):
     averages, _, gaps = made_up
     with pytest.raises(ValueError, match="CHECK"):
         clean_conditions(dict(averages, CHECK=averages["burst_1"]), gaps, FS)
+    #a pair's name needs a number for its gap
+    with pytest.raises(ValueError, match="paired_CHECK_1"):
+        clean_conditions(dict(averages, paired_CHECK_1=averages["paired_0.45_1"]), dict(gaps, paired_CHECK_1=0.00045),
+                         FS)

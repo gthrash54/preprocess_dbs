@@ -16,7 +16,8 @@ Accuracy review (F2, 2026-12-10):
   sample). A refractory pair too short to align still counts toward her one refractory pair, so the de-artifacted
   branch stops rather than build its template from another (`deartifact.is_refractory`). `clean_conditions` refuses
   a condition name that isn't single, burst, probe or pair; `deartifact_segment` refuses a condition whose channels
-  aren't the single's in the same order; integer input keeps its fractional shifts
+  aren't the single's in the same order; integer input keeps its fractional shifts. `average_conditions` refuses a
+  profile whose `average_baseline_ms` isn't the 4 to 6 ms `epoch.average_condition` uses (E105)
 
 ## 0.3.0 (crosstalk, cortical, stage 2)
 
