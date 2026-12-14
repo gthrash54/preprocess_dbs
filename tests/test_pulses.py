@@ -155,6 +155,123 @@ def test_classify_singles_one_logged_period_apart():
     assert classify_pulses([1, 1, 1], [50.0] * 3, [0.0, 0.1, 0.2]) == ["single"] * 3 #100 ms apart, as in uh3021
 
 
+def test_classify_singles_on_a_50_ms_clock():
+    from preprocess_dbs.pulses import classify_pulses
+    #the older uh increment blocks start each group 49.99 ms after the last pulse of the one before, and a single logs
+    #a 49.99 ms period. The pulse one logged period before and after each single is the edge of a pair or a burst
+    #that checks out, a group of its own, so the single is labeled (uh3015 increment1_depth1's pattern)
+    burst = [f"burst_{k}" for k in range(1, 11)]
+    counts, periods, times = _groups((2, 0.45, 2), (1, 49.99, 1, 49.99), (10, 7.68, 10, 49.99), (2, 2.89, 2, 49.99))
+    assert classify_pulses(counts, periods, times) == (["paired_0.45_1", "paired_0.45_2", "single"] + burst
+                                                       + ["paired_2.89_1", "paired_2.89_2"])
+    #a single first or last in the table, with another group on one side only
+    assert classify_pulses(*_groups((1, 49.99, 1), (10, 7.68, 10, 49.99))) == ["single"] + burst
+    assert classify_pulses(*_groups((2, 0.45, 2), (1, 49.99, 1, 49.99))) == ["paired_0.45_1", "paired_0.45_2", "single"]
+    #after a burst and its probes
+    labels = classify_pulses(*_groups((10, 7.68, 10), (10, 23.1, 10, 23.1), (1, 49.99, 1, 49.99)))
+    assert labels == [f"burstprobes_{k}" for k in range(1, 21)] + ["single"]
+    #within the tolerance, as in the files: the period is logged as 49.992 ms and the gap measures 49.99
+    assert classify_pulses([1, 2, 2], [49.992, 0.45, 0.45], [0.0, 0.04999, 0.05044]) == ["single", "paired_0.45_1",
+                                                                                         "paired_0.45_2"]
+
+
+def test_classify_singles_what_still_counts_against_one():
+    from preprocess_dbs.pulses import classify_pulses
+    #another single one logged period away: a train of singles, even with a pair on the other side
+    with pytest.warns(UserWarning, match="2 of 4"):
+        labels = classify_pulses(*_groups((2, 0.45, 2), (1, 49.99, 1, 49.99), (1, 49.99, 1, 49.99)))
+    assert labels == ["paired_0.45_1", "paired_0.45_2", "", ""]
+    #a labeled single one period before (the two log different periods, so the first one checks out)
+    with pytest.warns(UserWarning, match="1 of 2"):
+        assert classify_pulses([1, 1], [100.0, 50.0], [0.0, 0.05]) == ["single", ""]
+    #a pulse of unknown count there
+    for unknown in (-1, np.nan, np.inf):
+        with pytest.warns(UserWarning, match="2 of 2"):
+            assert classify_pulses([1, unknown], [49.99, 0.45], [0.0, 0.04999]) == ["", ""]
+    #a pulse on another voice there, which could be pairing with it as in the crosstalk blocks: alone ...
+    with pytest.warns(UserWarning):
+        labels = classify_pulses([1, 2, 2], [49.99, 0.45, 0.45], [0.0, 0.04999, 0.05044], voices=["A", "B", "B"])
+    assert labels == ["", "paired_0.45_1", "paired_0.45_2"]
+    #... or at the same moment as this voice's own next group
+    with pytest.warns(UserWarning):
+        labels = classify_pulses([1, 2, 2, 2, 2], [49.99, 0.45, 0.45, 0.45, 0.45],
+                                 [0.0, 0.04999, 0.04999, 0.05044, 0.05044], voices=["A", "A", "B", "A", "B"])
+    assert labels == ["", "paired_0.45_1", "paired_0.45_1", "paired_0.45_2", "paired_0.45_2"]
+
+
+def test_classify_singles_next_to_a_group_that_does_not_check_out():
+    from preprocess_dbs.pulses import classify_pulses
+    #a neighbour that logs a count above 1 isn't enough: its group has to check out, or the table can't be trusted there
+    #a burst with one row's count logged as 1: the pulses are one train, so nothing is labeled, the odd row included
+    with pytest.warns(UserWarning, match="10 of 10"):
+        assert classify_pulses([10] * 4 + [1] + [10] * 5, [5.0] * 10, np.arange(10) * 0.005) == [""] * 10
+    #after it: a pair cut off by the end of the table, a pair whose pulses aren't one period apart, two pulses at once
+    with pytest.warns(UserWarning, match="2 of 2"):
+        assert classify_pulses([1, 2], [49.99, 0.45], [0.0, 0.04999]) == ["", ""]
+    with pytest.warns(UserWarning, match="3 of 3"):
+        assert classify_pulses([1, 2, 2], [49.99, 0.45, 0.45], [0.0, 0.04999, 0.053]) == [""] * 3
+    with pytest.warns(UserWarning, match="3 of 3"):
+        assert classify_pulses([1, 2, 2], [49.99, 0.45, 0.45], [0.0, 0.04999, 0.04999]) == [""] * 3
+    #before it: the same pair that doesn't check out, so it has no label when the walk reaches the single
+    with pytest.warns(UserWarning, match="3 of 3"):
+        assert classify_pulses([2, 2, 1], [0.45, 0.45, 49.99], [0.0, 0.003, 0.05299]) == [""] * 3
+
+
+def test_classify_singles_at_the_edge_of_the_tolerance():
+    from preprocess_dbs.pulses import classify_pulses
+    #a burst whose first row logs count 1, with a first gap 0.05 ms short of the period: the row is within the
+    #tolerance of being the burst's first pulse, so it's no single, though the rest still reads as a cut-off burst
+    times = [0.01000, 0.01763, 0.02531, 0.03299, 0.04067, 0.04835, 0.05603, 0.06371, 0.07139, 0.07907]
+    with pytest.warns(UserWarning, match="1 of 10"):
+        assert classify_pulses([1] + [10] * 9, [7.68] * 10, times) == [""] + [f"burst_{k}" for k in range(1, 10)]
+    #another voice's pulse right on the end of the window around the place one period after the single
+    with pytest.warns(UserWarning):
+        labels = classify_pulses([1, 2, -1, 2], [49.99, 0.45, 10, 0.45], [0, 0.04999, 0.05004, 0.05044],
+                                 voices=["A", "A", "B", "A"])
+    assert labels == ["", "paired_0.45_1", "", "paired_0.45_2"]
+    #a count-1 row one period after the row before it, by that row's own period (a pair with its second count wrong),
+    #with a good pair one of its own periods later: not a single
+    with pytest.warns(UserWarning, match="2 of 4"):
+        labels = classify_pulses([2, 1, 2, 2], [0.45, 50, 0.45, 0.45], [0, 0.00045, 0.05045, 0.05090])
+    assert labels == ["", "", "paired_0.45_1", "paired_0.45_2"]
+
+
+def _random_table(rng):
+    #a made-up stim table: groups back to back on one or two voices, with gaps and periods that often land one period
+    #apart, and now and then a row with the wrong count
+    counts, periods, times, voices, t = [], [], [], [], 0.0
+    for _ in range(rng.integers(3, 12)):
+        count = int(rng.choice([1, 1, 2, 10]))
+        period = float(rng.choice([0.45, 7.68, 23.1, 49.99, 50.0]))
+        t += float(rng.choice([0.45, 7.63, 7.68, 23.1, 49.94, 49.99, 50.0, 50.04, 100.0])) / 1000
+        voice = str(rng.choice(["A", "A", "A", "B"]))
+        for i in range(count):
+            counts.append(count if rng.random() > 0.05 else int(rng.choice([1, 2, 10, -1])))
+            periods.append(period); times.append(t + i * period / 1000); voices.append(voice)
+        t = times[-1]
+    return counts, periods, times, voices
+
+
+@pytest.mark.filterwarnings("ignore") #the made-up tables warn about their unlabeled pulses and their voices
+def test_classify_singles_only_adds_labels(monkeypatch):
+    from preprocess_dbs import pulses
+    #against the rule before the 50 ms clock change (any pulse one period away counts against a single): on 400
+    #made-up tables every label that rule gives is kept, and the only new label is "single" on a pulse that had none
+    def before(counts, periods, times, every_pulse, m, tol_ms, labels):
+        return pulses._is_group(counts, periods, times, every_pulse, m, 1, tol_ms)
+    now = pulses._is_single
+    gained = 0
+    for seed in range(400):
+        table = _random_table(np.random.default_rng(seed))
+        monkeypatch.setattr(pulses, "_is_single", now)
+        new = pulses.classify_pulses(*table[:3], voices=table[3])
+        monkeypatch.setattr(pulses, "_is_single", before)
+        old = pulses.classify_pulses(*table[:3], voices=table[3])
+        assert all(a == b or (a == "" and b == "single") for a, b in zip(old, new)), seed
+        gained += sum(a != b for a, b in zip(old, new))
+    assert gained > 10 #the tables do reach the new rule (58 pulses when written)
+
+
 def test_classify_each_voice_on_its_own():
     from preprocess_dbs.pulses import classify_pulses
     #a voice-A pair and a voice-B pair at the same moments (crosstalk blocks fire A and B together), then a B single;
