@@ -298,7 +298,8 @@ def _check_stage1(path, cases_dir, profile, report):
         #as average_conditions: a segment with no label at all is E202
         if not named:
             raise errors.NoPulseLabels(f"none of {name}'s {len(seg_labels)} pulses has a label")
-        #a segment's last pulse has no next pulse to end its epoch, so a single there can't be averaged
+        #a segment's last pulse has no next pulse to end its epoch, so a single there can't set the singles' window:
+        #one has to come before it
         if "single" not in set(seg_labels[:-1]):
             raise errors.NoSinglePulse(f"{name} has no single pulse before its last pulse, among its "
                                        f"{len(seg_labels)} pulses")

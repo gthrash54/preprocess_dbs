@@ -34,6 +34,9 @@ def stim_times(h5_path, voice=None, confirmed_only=True):
     return times[keep]
 
 
+_EDGE_S = 1e-9 #slack in s when a time is tested against the end of a tolerance window: far under a sample, over float noise
+
+
 def classify_pulses(counts, periods, times, voices=None, tol_ms=0.05):
     """
     Gives each pulse its condition label from the stim table: single, paired with its gap, or its position in a burst
@@ -60,15 +63,22 @@ def classify_pulses(counts, periods, times, voices=None, tol_ms=0.05):
     pairs with it. A pulse whose group doesn't check out is left unlabeled and the walk moves on one row. Rows past the
     end of the table don't count against a group, so one cut off at the end is labeled as far as it goes, as long as at
     least two of its pulses are there to check. Burst + probes needs the next rows to be a group of 10 at a slower
-    rate, starting within 1.5 probe periods of the burst's last pulse. A single is checked the same way, against its
-    logged period, which for a single is a leftover setting (49.99 ms in uh3021). So singles delivered exactly one such
-    period apart look like a train and are left unlabeled (256 in uh3005's crosstalk assays), and so are groups that
-    follow each other with a gap equal to their own period: the timing can't tell those apart from one longer train.
+    rate, starting within 1.5 probe periods of the burst's last pulse. A single is checked against its logged period,
+    which for a single is a leftover setting (49.99 ms in uh3021), with one difference: a pulse one such period away
+    doesn't count against it when that pulse is the edge of a neighbouring group of the same voice that checks out
+    itself, the first pulse of a pair or burst on the next row or the last pulse of the pair or burst labeled just
+    before. The older uh increment blocks need this: each of their groups starts 50 ms after the last pulse of the one
+    before, so every single has another group's pulse one logged period after it. Singles delivered exactly one such
+    period apart still look like a train and are left unlabeled (256 in uh3005's crosstalk assays), as is a single
+    whose neighbour one period away is a row that doesn't check out, has an unknown count or is on another voice, or
+    that sits one period from any pulse by that pulse's own logged period (a pulse of that row's train or pair with
+    the wrong count). So are pairs and bursts that follow each other with a gap equal to their own period: the timing
+    can't tell those apart from one longer train.
     Pair names round the gap to 2 decimals, so gaps that round to the same value share a name
     Works on TDT stim tables whose count and period describe each voice's groups (the uh increment blocks). With more
     than one voice it warns, because the labels are per voice: a crosstalk condition depends on both voices (which
-    carry current, whether one follows the other), so crosstalk needs its own step, not built yet. Left unlabeled,
-    with a warning:
+    carry current, whether one follows the other), so crosstalk blocks have their own labeller
+    (crosstalk.label_events). Left unlabeled, with a warning:
         - BrainVision tables (count -1): their groups have to come from somewhere else first (a sidecar condition
           column, a TTL code or the pulse timing), not built yet
         - the first pulse of a pair split across voices (crosstalk: an A pulse, then a B pulse one gap later). The
@@ -106,10 +116,12 @@ def classify_pulses(counts, periods, times, voices=None, tol_ms=0.05):
     if len(voices) != len(counts):
         raise ValueError(f"{len(voices)} voices but {len(counts)} counts: both have to be columns of the same stim table")
     every_pulse = np.sort(times[np.isfinite(times)]) #all voices, for "nothing comes one period after the group"
+    every_period = periods #the same rows as every_pulse: the times were checked above, all known and in order
     labels = [""] * len(counts)
     for voice in dict.fromkeys(voices.tolist()): #each voice on its own, in the order they first appear
         rows = np.flatnonzero(voices == voice) #this voice's rows, in table order
-        for row, label in zip(rows, _label_one_voice(counts[rows], periods[rows], times[rows], every_pulse, tol_ms)):
+        voice_labels = _label_one_voice(counts[rows], periods[rows], times[rows], every_pulse, every_period, tol_ms)
+        for row, label in zip(rows, voice_labels):
             labels[row] = label #back to the row it came from
     if len(set(voices.tolist())) > 1:
         warnings.warn(f"{len(set(voices.tolist()))} voices, labeled one at a time: conditions that involve more than one "
@@ -131,12 +143,12 @@ def classify_pulses(counts, periods, times, voices=None, tol_ms=0.05):
     return labels
 
 
-def _label_one_voice(counts, periods, times, every_pulse, tol_ms):
+def _label_one_voice(counts, periods, times, every_pulse, every_period, tol_ms):
     #the walk through one voice's pulses: m is always the first row of the next group
     labels = [""] *len(counts)
     m = 0
     while m < len(counts):
-        if counts[m] == 1 and _is_group(counts, periods, times, every_pulse, m, 1, tol_ms):
+        if counts[m] == 1 and _is_single(counts, periods, times, every_pulse, every_period, m, tol_ms, labels):
             labels[m] = "single" 
             m += 1 
         elif counts[m] == 2 and _is_group(counts, periods, times, every_pulse, m, 2, tol_ms):
@@ -160,7 +172,9 @@ def _label_one_voice(counts, periods, times, every_pulse, tol_ms):
 def _is_group(counts, periods, times, every_pulse, m, n, tol_ms, check_before=True):
     #True when rows m to m+n-1 (the ones inside the table) are one real group of n: they all say count n and one known
     #period, they sit one period apart, and nothing on any voice comes one period after the last of them or one period
-    #before the first (a train with more pulses than its count, or another voice pairing with it)
+    #before the first (a train with more pulses than its count, or another voice pairing with it). check_before=False
+    #leaves out the look before the first (_probes_follow: a burst comes just before its probes). A single has its
+    #own test, _is_single
     if m >= len(counts) or not (np.isfinite(periods[m]) and periods[m] > 0):
         return False
     rows = slice(m, min(m + n, len(counts)))
@@ -179,6 +193,49 @@ def _is_group(counts, periods, times, every_pulse, m, n, tol_ms, check_before=Tr
         if first != last: #a pulse there
             return False
     return True
+
+
+def _is_single(counts, periods, times, every_pulse, every_period, m, tol_ms, labels):
+    #True when row m (count 1) can be named a single. It logs a known period, and then one of two things holds:
+    #1. no pulse on any voice sits one logged period after it or before it (the same test as for a pair or a burst)
+    #2. a pulse does, and it is the edge of a neighbouring group of this voice that checks out itself: after the
+    #   single, the first pulse of a pair or burst that starts on the next row (_is_group, as the walk will test it);
+    #   before it, the last pulse of the pair, burst or burst + probes the walk has just labeled (labels, the walk's
+    #   labels so far). Everything is looked at again here with both ends of each window counted in (_EDGE_S of
+    #   slack), on both sides, so a pulse right on an end isn't missed. Anything else there counts against the single:
+    #   another single, a row whose group doesn't check out, an unknown count, two pulses at once, a pulse on another
+    #   voice. So does a pulse at the single's own moment, and so does any pulse, on any voice, that has the single one
+    #   of its own logged periods away (within twice the tolerance, because a row's period can sit one tolerance from
+    #   its group's): the single would be a pulse of that row's train or pair with the wrong count
+    #every_period: the logged period of each pulse of every_pulse
+    if not (np.isfinite(periods[m]) and periods[m] > 0):
+        return False
+    tol = tol_ms / 1000
+    places = {1: times[m] + periods[m] / 1000, -1: times[m] - periods[m] / 1000} #where a train's next and previous pulse would be
+    if all(np.diff(np.searchsorted(every_pulse, [at - tol, at + tol]))[0] == 0 for at in places.values()):
+        return True #1: nothing there
+
+    def near(t): #how many pulses, on all voices, are within the tolerance of time t, and the window's two ends
+        low, high = t - tol - _EDGE_S, t + tol + _EDGE_S
+        return np.searchsorted(every_pulse, high, side="right") - np.searchsorted(every_pulse, low, side="left"), low, high
+
+    if near(times[m])[0] != 1: #another pulse at the single's own moment
+        return False
+    for step, at in places.items():
+        there, low, high = near(at)
+        if there == 0:
+            continue
+        row = m + step #it has to be one pulse, this voice's neighbouring row
+        if not (there == 1 and 0 <= row < len(times) and low <= times[row] <= high):
+            return False
+        if step == 1 and not (counts[row] in (2, 10)
+                              and _is_group(counts, periods, times, every_pulse, row, int(counts[row]), tol_ms)):
+            return False
+        if step == -1 and labels[row] in ("", "single"):
+            return False
+    gaps_ms = np.abs(every_pulse - times[m]) * 1000 #from the single to every pulse (itself: 0)
+    one_period_away = (gaps_ms > 0) & (np.abs(gaps_ms - every_period) <= 2 * tol_ms + _EDGE_S * 1000)
+    return not bool(np.any(one_period_away))
 
 
 def _probes_follow(counts, periods, times, every_pulse, m, tol_ms):

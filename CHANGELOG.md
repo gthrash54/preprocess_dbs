@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+Single pulses on a 50 ms clock (F4, 2026-12-14):
+- `pulses.classify_pulses` now labels a single that has a neighbouring group's pulse one logged period away. That
+  pulse doesn't count against the single when it is the edge of a group of the same voice that checks out itself:
+  the first pulse of a pair or burst on the next row, or the last pulse of the pair or burst labeled just before.
+  Anything else one period away still does: another single, a row whose group doesn't check out, an unknown count,
+  two pulses at once, a pulse on another voice. A single let through this way also can't share its moment with
+  another pulse, or sit one period from any pulse, on any voice, by that pulse's own logged period (a pulse of that
+  row's train or pair with the wrong count); these looks count both ends of each tolerance window in. The older UH
+  increment blocks start each group 50 ms after the last pulse of the one before and a single logs a 49.99 ms
+  period, so every single of those blocks was left unlabeled and the block refused (E502, no single pulse)
+- Every label the rule before gave is kept: the only change is an unlabeled count-1 pulse becoming `single`
+  (`test_classify_singles_only_adds_labels`)
+- Checked on the pulse tables of the cleaned copies: the only labels that change are unlabeled pulses that become
+  `single`, in 138 of the 200 UH increment tables (the older studies). No label changes in the crosstalk tables,
+  and the other profiles don't use this labeller. Against the lab's rule (a count of 1 is a single) the increment
+  tables differ in one table, where four singles sit next to a group with a count that has no rule
+
 Version 6 increment blocks (F3, 2026-12-11):
 - `check.readable` and the stage 1 path (`run_block`, `check_block`) read a clean_dbs version 6 UH stage 1 increment
   block, as the crosstalk and stage 2 paths already did (the cleaned UH copies on Box are version 6; 6 to 7 changed no
