@@ -236,18 +236,49 @@ def test_classify_singles_at_the_edge_of_the_tolerance():
     assert labels == ["", "", "paired_0.45_1", "paired_0.45_2"]
 
 
+def test_classify_singles_reported_false_singles():
+    from preprocess_dbs.pulses import classify_pulses
+    #tables where a count-1 row was named a single though it reads as part of something else (found by review of the
+    #50 ms clock change). P1, P2: a 0.45 ms pair. Each gives what the rule before the change gave
+    P = ["paired_0.45_1", "paired_0.45_2"]
+
+    def labels(counts, periods, times, voices=None):
+        with pytest.warns(UserWarning):
+            return classify_pulses(counts, periods, times, voices=voices)
+
+    #a pulse of another voice right on the end of the window on the other side from the group that lets it through
+    assert labels([2, 1, 2, 2], [50, 50, .45, .45], [.00005, .05, .1, .10045], list("BAAA")) == ["", ""] + P
+    assert labels([2, 2, 1, 2], [.45, .45, 50, 50], [0, .00045, .05045, .1005], list("AAAB")) == P + ["", ""]
+    assert labels([2, 2, 1, 2], [.45, .45, 50, 50], [0, .00045, .05045, .1004], list("AAAB")) == P + ["", ""]
+    assert labels([2, 2, 1, 2, 2], [50, 50, 50, .45, .45], [.00005, .00005, .05, .1, .10045], list("BCAAA")) == [""] * 3 + P
+    #a pair split across voices: the count-1 row comes one period after another voice's pulse, by that pulse's period
+    assert labels([2, 1, 2, 2], [.45, 50, .45, .45], [0, .00045, .05045, .05090], list("BAAA")) == ["", ""] + P
+    assert labels([2, 2, 1, 2], [.45, .45, 50, .45], [0, .00045, .05045, .05090], list("AAAB")) == P + ["", ""]
+    assert labels([2, 2, 1, 2, 2], [.45, .45, 50, .45, .45], [0, 0, .00045, .05045, .05090], list("BCAAA")) == [""] * 3 + P
+    #a pair whose two rows log periods a tolerance apart, and a count-1 row that carries its rhythm on
+    assert labels([2, 2, 1], [5.00, 4.99, 5.00], [0, .00505, .01010]) == ["paired_5.00_1", "paired_5.00_2", ""]
+    assert labels([2, 2, 1], [50, 49.99, 50.05], [0, .05005, .10010]) == ["paired_50.00_1", "paired_50.00_2", ""]
+    #a row in between hides the train the count-1 row belongs to
+    times = [0, .005, .010, .015, .020, .025, .030, .035, .040, .042, .045, .095, .09545]
+    assert labels([10] * 9 + [-1, 1, 2, 2], [5] * 9 + [10, 50, .45, .45], times) == [""] * 11 + P
+    assert labels([2, -1, 1, 2, 2], [.45, 10, 50, .45, .45], [0, .0002, .00045, .05045, .05090]) == [""] * 3 + P
+    #another voice's single at the count-1 row's own moment
+    assert labels([1, 1, 2, 2], [50, 50, .45, .45], [0, 0, .05, .05045], list("ABAA")) == ["", ""] + P
+
+
 def _random_table(rng):
-    #a made-up stim table: groups back to back on one or two voices, with gaps and periods that often land one period
-    #apart, and now and then a row with the wrong count
+    #a made-up stim table: groups back to back on up to three voices, with gaps and periods that often land one period
+    #apart (or at the same moment), and now and then a row with the wrong count or a period a little off its group's
     counts, periods, times, voices, t = [], [], [], [], 0.0
     for _ in range(rng.integers(3, 12)):
         count = int(rng.choice([1, 1, 2, 10]))
         period = float(rng.choice([0.45, 7.68, 23.1, 49.99, 50.0]))
-        t += float(rng.choice([0.45, 7.63, 7.68, 23.1, 49.94, 49.99, 50.0, 50.04, 100.0])) / 1000
-        voice = str(rng.choice(["A", "A", "A", "B"]))
+        t += float(rng.choice([0.0, 0.45, 7.63, 7.68, 23.1, 49.94, 49.99, 50.0, 50.04, 100.0])) / 1000
+        voice = str(rng.choice(["A", "A", "A", "B", "C"]))
         for i in range(count):
             counts.append(count if rng.random() > 0.05 else int(rng.choice([1, 2, 10, -1])))
-            periods.append(period); times.append(t + i * period / 1000); voices.append(voice)
+            periods.append(period + (0.0 if rng.random() > 0.1 else float(rng.choice([-0.05, -0.01, 0.01, 0.05]))))
+            times.append(t + i * period / 1000); voices.append(voice)
         t = times[-1]
     return counts, periods, times, voices
 
@@ -255,21 +286,22 @@ def _random_table(rng):
 @pytest.mark.filterwarnings("ignore") #the made-up tables warn about their unlabeled pulses and their voices
 def test_classify_singles_only_adds_labels(monkeypatch):
     from preprocess_dbs import pulses
-    #against the rule before the 50 ms clock change (any pulse one period away counts against a single): on 400
+    #against the rule before the 50 ms clock change (any pulse one period away counts against a single): on 600
     #made-up tables every label that rule gives is kept, and the only new label is "single" on a pulse that had none
-    def before(counts, periods, times, every_pulse, m, tol_ms, labels):
+    def before(counts, periods, times, every_pulse, every_period, m, tol_ms, labels):
         return pulses._is_group(counts, periods, times, every_pulse, m, 1, tol_ms)
     now = pulses._is_single
     gained = 0
-    for seed in range(400):
+    for seed in range(600):
         table = _random_table(np.random.default_rng(seed))
         monkeypatch.setattr(pulses, "_is_single", now)
         new = pulses.classify_pulses(*table[:3], voices=table[3])
         monkeypatch.setattr(pulses, "_is_single", before)
         old = pulses.classify_pulses(*table[:3], voices=table[3])
+        assert len(old) == len(new) == len(table[0])
         assert all(a == b or (a == "" and b == "single") for a, b in zip(old, new)), seed
         gained += sum(a != b for a, b in zip(old, new))
-    assert gained > 10 #the tables do reach the new rule (58 pulses when written)
+    assert gained > 10, gained #the tables do reach the new rule
 
 
 def test_classify_each_voice_on_its_own():

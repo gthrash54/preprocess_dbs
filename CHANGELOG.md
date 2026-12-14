@@ -7,8 +7,9 @@ Single pulses on a 50 ms clock (F4, 2026-12-14):
   pulse doesn't count against the single when it is the edge of a group of the same voice that checks out itself:
   the first pulse of a pair or burst on the next row, or the last pulse of the pair or burst labeled just before.
   Anything else one period away still does: another single, a row whose group doesn't check out, an unknown count,
-  two pulses at once, a pulse on another voice. A single let through this way also can't sit one period from a
-  neighbouring row by that row's own logged period (a pulse of that row's train with the wrong count). The older UH
+  two pulses at once, a pulse on another voice. A single let through this way also can't share its moment with
+  another pulse, or sit one period from any pulse, on any voice, by that pulse's own logged period (a pulse of that
+  row's train or pair with the wrong count); these looks count both ends of each tolerance window in. The older UH
   increment blocks start each group 50 ms after the last pulse of the one before and a single logs a 49.99 ms
   period, so every single of those blocks was left unlabeled and the block refused (E502, no single pulse)
 - Every label the rule before gave is kept: the only change is an unlabeled count-1 pulse becoming `single`
