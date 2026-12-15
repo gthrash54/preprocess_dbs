@@ -7,17 +7,31 @@ from preprocess_dbs import errors
 #"gap_s = 3.0" is a default argument: if the caller doesn't pass gap_s, it is 3.0
 #why a pause: the operator moves the stim cable to the next contact by hand between runs, which stops the pulses for a
 #few seconds; 3 s is the lab's cutoff for calling a pause a move (diff(PeA_.onset) > 3, preprocess.m:248)
-def split_by_stim_contact(times, gap_s = 3.0):
+def split_by_stim_contact(times, gap_s = 3.0, contacts = (2, 3, 4)):
     """
     Input:
     times: pulse onsets in s from the start of the recording (from stim_times)
     gap_s: a pause longer than this means the operator moved the stim cable to a new contact
+    contacts: the stim contacts in the order they were stimulated, from the block table's stim_contacts (2-3-4 for
+        most blocks; a retake that redid only some contacts lists those, e.g. (4,), (3, 4) or (1, 2, 3, 4))
     Returns:
-    {"stim2": (t1, t2, idx), "stim3": ..., "stim4": ...}
-        stim2/3/4 = the contact the cable was on; t1, t2 = the segment's data window in s; idx = that contact's pulse rows
+    {"stim2": (t1, t2, idx), "stim3": ..., "stim4": ...}, one entry per contact, named f"stim{contact}" in the
+        contacts' order. stimN = the contact the cable was on; t1, t2 = the segment's data window in s; idx = that
+        contact's pulse rows
+    Raises ValueError when the block's pauses don't give one run per listed contact, or contacts isn't a list of
+        distinct contact numbers 1 to 8
+    Difference from Sarah's code: hers always calls the runs stim2, stim3 and stim4, and treats a block with other
+    contacts by hand by its folder position (preprocess.m:255-357: "Only stim4", "Only stim 3 & 4" ...). Here the block
+    table's contacts name the runs, and their count must match the pauses. A retake listed 1-2-3-4 (four runs) would
+    come out of hers as stim2 = contact 1, stim3 = contact 2, stim4 = contacts 3 and 4 together
     """
+    contacts = tuple(int(c) for c in contacts)
+    if not contacts or len(set(contacts)) != len(contacts) or not all(1 <= c <= 8 for c in contacts):
+        raise ValueError(f"contacts {contacts} must be distinct contact numbers 1 to 8, at least one")
     #np.asarray turns a list (or anything list-like) into a numpy array, so the array math below works
     times = np.asarray(times)
+    if len(times) < 2:
+        raise ValueError(f"{len(times)} pulse(s): too few to split by stim contact")
     #np.diff gives each value minus the one before it: [1, 3, 10] -> [2, 7]. One shorter than times;
     #gaps[i] = times[i+1] - times[i]
     gaps = np.diff(times) # the pause after each pulse
@@ -25,19 +39,23 @@ def split_by_stim_contact(times, gap_s = 3.0):
     moves = np.flatnonzero(gaps > gap_s) # pulses followed by a cable move based on gap_s
     #indexing an array with a True/False array keeps only the entries where it is True
     moves = moves[moves > 0] # ignore a pause right after the first pulse (the lab's idx(idx > 1); numpy counts from 0)
-    #3 contacts (2, 3, 4) means 2 moves between them; with fewer we can't split
-    if len(moves) < 2:
+    #n contacts means n - 1 moves between them (3 contacts: 2 moves); with fewer we can't split
+    expected = len(contacts) - 1
+    order = " to ".join(f"stim{c}" for c in contacts)
+    if len(moves) < expected:
         #raise stops the function with an error. f"..." is an f-string: {expression} inside it is replaced by its value
         #two strings side by side ("..." "...") are joined into one
-        raise ValueError(f"found {len(moves)} cable moves (pauses > {gap_s} s), expected 2 (stim2 to stim3 and stim3 to stim4); "
+        raise ValueError(f"found {len(moves)} cable moves (pauses > {gap_s} s), expected {expected} ({order}); "
                          "can't tell which pulses belong to which contact")
-    #more than 2: the lab uses the first 2 and calls everything after the second stim4 (preprocess.m:361). A third
-    #pause means a pause inside a run, or a fourth contact, and either way the later runs would get the wrong contact.
-    #Deliberate difference: refuse, so the block waits for an override instead of being measured under a wrong label
-    if len(moves) > 2:
+    #more than expected: the lab uses the first 2 and calls everything after the second stim4 (preprocess.m:361). An
+    #extra pause means a pause inside a run, or another contact, and either way the later runs would get the wrong
+    #contact. Deliberate difference: refuse, so the block waits for an override instead of being measured under a
+    #wrong label
+    if len(moves) > expected:
         raise ValueError(f"found {len(moves)} cable moves (pauses > {gap_s} s, after pulses "
-                         f"{', '.join(str(int(m)) for m in moves)}), expected 2; the lab would call everything after "
-                         "the second stim4 (preprocess.m:361), which mislabels the later runs if a pause fell inside one")
+                         f"{', '.join(str(int(m)) for m in moves)}), expected {expected} ({order}); the lab would call "
+                         "everything after the second stim4 (preprocess.m:361), which mislabels the later runs if a "
+                         "pause fell inside one")
     #np.arange(n) = 0, 1, ..., n-1
     rows = np.arange(len(times)) # pulse numbers 0, 1, 2 ...
     #the lab keeps a lone first pulse in stim2 (start_pts(1) = first pulse, preprocess.m:361); we drop it, because
@@ -46,13 +64,15 @@ def split_by_stim_contact(times, gap_s = 3.0):
     start = 1 if gaps[0] > gap_s else 0
     #{key: value, ...} is a dict (a lookup table from names to values). rows[a:b] is a slice: entries a up to b-1 (the end is
     #excluded), so +1 makes the pulse before each move the last one in its run. rows[b:] = from b to the end
-    groups = {"stim2": rows[start:moves[0]+1], "stim3": rows[moves[0]+1:moves[1]+1], "stim4": rows[moves[1]+1:]}
+    #run k runs from just after move k-1 (or from start) to the pulse before move k (or to the last pulse)
+    bounds = [start] + [int(m) + 1 for m in moves] + [len(times)]
+    groups = {f"stim{c}": rows[bounds[k]:bounds[k + 1]] for k, c in enumerate(contacts)}
     #each contact gets the same protocol, so the runs should be about the same size. A much smaller run usually means
     #a cable move was missed (under gap_s) and another long pause was taken for it
     #a dict comprehension: builds a dict in one line, one entry per (name, idx) in groups. .items() gives (key, value) pairs
     sizes = {name: len(idx) for name, idx in groups.items()}
     #.values() = just the dict's values (here the 3 run sizes)
-    if min(sizes.values()) < 0.5 * max(sizes.values()):
+    if len(sizes) > 1 and min(sizes.values()) < 0.5 * max(sizes.values()):
         warnings.warn(f"runs are uneven ({sizes} pulses); a cable move may have been missed or a pause inside a run "
                       f"taken for one, check the split")
     out = {} # an empty dict, filled in the loop

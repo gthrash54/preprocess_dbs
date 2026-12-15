@@ -89,8 +89,8 @@ def hand_fix(study_id: str, block: str, path=HAND_FIXES) -> dict | None:
         fix "drop_segments": she keeps only some of the block's stim contacts (the others come from a retake block, or,
             for uh3004 increment1_depth4, weren't recorded by her note).
             run_block leaves the listed segments ("stim3", "stim4") out and reports the block partial with the note.
-            Rows for blocks the block table doesn't list as 2-3-4 wait behind E108 until the stim-contact overrides
-            (units U7 and U8)
+            A block the table lists with fewer contacts (her stim2-only blocks listed 2-3) is split by its listed
+            contacts first, then the segment is left out
     Raises ValueError for a broken table (a missing column, an unknown fix, a refuse row with segments, a
         drop_segments row without them or with a segment other than stim2/3/4, a row with no note or her_lines, a
         block listed twice): the table ships with the package, so that's a bug, not a refusal

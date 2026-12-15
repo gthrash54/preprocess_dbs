@@ -123,7 +123,8 @@ def _add_pulses(data, fs, times, scales, weights, response_rows):
 
 
 def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: int = 3, noise_v: float = 0.0,
-               seed: int = 0, confirmed: bool = True, impedance_s=(), clean_version: int = 7) -> dict:
+               seed: int = 0, confirmed: bool = True, impedance_s=(), clean_version: int = 7,
+               contacts=(2, 3, 4)) -> dict:
     """
     Writes a made-up block in the cleaned clean_dbs version 7 format and returns what is in it
     Input:
@@ -141,6 +142,8 @@ def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: in
         is at 4.6 s, so any check leaves no room for rest
     clean_version: 7 (do-not-use flags in the file: channel_dnu and dnu_list) or 6 (none, as the UH copies on Box:
         the pipeline takes them from dnu_channels.csv, where the truth's "bads" would be ecog_a4 and muscle_3)
+    contacts: TDT only, the stim contacts of lead 1 in the order stimulated, one run each with a cable pause between
+        (default (2, 3, 4); a retake that redid some contacts, e.g. (3, 4) or (4,))
     Returns: the truth, a dict:
         "kind", "fs" (the lfp streams' rate), "lfp_streams" (stream names holding the leads), "leads_in_place" (1)
         "times", "labels": every pulse in stim-table order and its condition, in classify_pulses' names ("single",
@@ -177,8 +180,8 @@ def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: in
     fs = 48828.125 if tdt else 50000.0
     emg_fs = 12207.03125 if tdt else 50000.0
 
-    #pulses: three runs (stim contacts 2, 3, 4) with cable pauses for TDT, one run for BrainVision
-    contacts = (2, 3, 4) if tdt else (2,)
+    #pulses: one run per stim contact (2, 3, 4 by default) with cable pauses for TDT, one run for BrainVision
+    contacts = tuple(int(c) for c in contacts) if tdt else (2,)
     times, counts, periods, labels, segments = [], [], [], [], {}
     start = _FIRST_PULSE_S
     for contact in contacts:

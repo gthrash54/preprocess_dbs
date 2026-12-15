@@ -75,6 +75,8 @@ def test_the_single_pulse_erna_is_300_hz(made_up):
     ({"status": "sheet_only"}, "E107"),
     ({"stim_contacts": "2-4-3"}, "E108"),
     ({"stim_contacts": ""}, "E108"),
+    ({"stim_contacts": "2-3-3"}, "E108"),
+    ({"stim_contacts": "3+ patch-"}, "E108"),
 ])
 def test_case_table_refusals_are_statuses(made_up, tmp_path, change, code):
     path, _ = made_up
@@ -266,11 +268,47 @@ def test_a_segment_she_takes_from_a_retake_is_left_out(made_up, tmp_path, monkey
     assert set(result["measures"]["stim_contact"]) == {"stim2", "stim3"}
 
 
-def test_a_hand_fix_waits_behind_the_stim_contact_refusal(made_up, tmp_path, monkeypatch):
-    #rows for blocks not stimulated 2-3-4 (her stim2-only blocks the table lists as 2-3) wait for units U7 and U8
-    _use_table(monkeypatch, _hand_fixes(tmp_path / "hand_fixes.csv", "refuse"))
+def test_listed_contacts_that_dont_match_the_pauses_are_refused(made_up, tmp_path):
+    #the made-up block has 3 runs; a table that lists 2-3 would leave one run without a contact: E110, never labelled
+    #by position
     path, _ = made_up
-    assert run_block(path, _cases(tmp_path / "cases", stim_contacts="2-3"))["code"] == "E108"
+    result = run_block(path, _cases(tmp_path / "cases", stim_contacts="2-3"))
+    assert (result["status"], result["code"]) == ("refused", "E110")
+    assert "expected 1 (stim2 to stim3)" in result["reason"]
+
+
+def test_a_retake_of_contacts_3_and_4_runs_under_their_names(tmp_path):
+    #a retake that redid contacts 3 and 4: two runs, named from the table, each with its own stim contact left out
+    path = tmp_path / "retake.h5"
+    truth = make_block(path, contacts=(3, 4))
+    assert truth["stim_contacts"] == {"stim3": "lead1_c3", "stim4": "lead1_c4"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_block(path, _cases(tmp_path / "cases", stim_contacts="3-4"))
+    assert (result["status"], result["code"]) == ("done", None)
+    assert set(result["segments"]) == {"stim3", "stim4"}
+    measures = result["measures"]
+    assert set(measures["stim_contact"]) == {"stim3", "stim4"}
+    #the stim contact's pairs are gone from its own segment only
+    stim3 = set(measures.loc[measures["stim_contact"] == "stim3", "channel"])
+    stim4 = set(measures.loc[measures["stim_contact"] == "stim4", "channel"])
+    assert "lead1_c4-lead1_c3" not in stim3 and "lead1_c3-lead1_c2" not in stim3
+    assert "lead1_c3-lead1_c2" in stim4 and "lead1_c4-lead1_c3" not in stim4
+    #the ERNA pairs measured in both runs (the made-up ERNA sits on every lead 1 contact)
+    assert set(PAIRS) - {"lead1_c4-lead1_c3", "lead1_c2-lead1_c4"} <= stim4 | {"lead1_c3-lead1_c2"}
+    assert measures["latencies_1"].notna().any()
+
+
+def test_a_hand_fix_drops_a_segment_of_a_partial_block(tmp_path, monkeypatch):
+    #her stim2-only blocks the table lists as 2-3 (the stim3 run comes from a retake): the row now applies
+    _use_table(monkeypatch, _hand_fixes(tmp_path / "hand_fixes.csv", "drop_segments", "stim3"))
+    path = tmp_path / "b.h5"
+    make_block(path, contacts=(2, 3))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_block(path, _cases(tmp_path / "cases", stim_contacts="2-3"))
+    assert (result["status"], result["code"]) == ("partial", None)
+    assert set(result["segments"]) == {"stim2"}
 
 
 def _dnu_table(folder, rows=(("increment1_depth1", "ecog_a4"), ("increment1_depth1", "muscle_3"))):
