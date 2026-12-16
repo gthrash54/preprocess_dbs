@@ -596,9 +596,41 @@ def test_a_switching_headstage_block_runs_from_its_store(tmp_path):
     assert stim3 == set(PAIRS) - {"lead1_c3-lead1_c2", "lead1_c4-lead1_c3"}
 
 
-def test_a_switching_block_with_listed_contacts_splits_by_pauses_and_is_refused(tmp_path):
-    #a listed 2-3-4 means the pauses split it, and these runs are 0.5 s apart: E110, not a guess
+def test_a_switching_block_is_split_by_its_store_and_listed_contacts_must_match_it(tmp_path):
+    #the store splits the block whenever it is there: a listed 2-3-4 agrees with it (no W106), a listed 2 alone would
+    #have taken all three runs as stim2 (no pause over 3 s to split them) and is refused
+    from preprocess_dbs.check import check_block
     path = tmp_path / "switching.h5"
     make_block(path, switching=True)
-    result = run_block(path, _cases(tmp_path / "cases", stim_contacts="2-3-4"))
-    assert (result["status"], result["code"]) == ("refused", "E110")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = check_block(path, _cases(tmp_path / "cases", stim_contacts="2-3-4"))
+    assert result["status"] == "ready" and "W106" not in {getattr(w.category, "code", "") for w in caught}
+    result = check_block(path, _cases(tmp_path / "cases2", stim_contacts="2"))
+    assert (result["status"], result["code"]) == ("refused", "E110") and "lists 2" in result["reason"]
+
+
+def test_a_store_that_doesnt_line_up_is_refused(tmp_path):
+    #one onset short: E110, not a silent fall back to the pauses or a crash
+    import h5py
+    from preprocess_dbs.check import check_block
+    path = tmp_path / "switching.h5"
+    make_block(path, switching=True)
+    with h5py.File(path, "r+") as f:
+        onset = f["epocs/ChnA/onset"][:]
+        del f["epocs/ChnA/onset"]
+        f["epocs/ChnA/onset"] = onset[:-1]
+    result = check_block(path, _cases(tmp_path / "cases", stim_contacts=""))
+    assert (result["status"], result["code"]) == ("refused", "E110") and "line up" in result["reason"]
+
+
+def test_the_rerun_fingerprint_reads_the_logged_contacts(tmp_path):
+    #every table but the signal streams enters it: a changed ChnA store reruns the block
+    import h5py
+    from preprocess_dbs.run import input_fingerprint
+    path = tmp_path / "switching.h5"
+    make_block(path, switching=True)
+    before = input_fingerprint(path)
+    with h5py.File(path, "r+") as f:
+        f["epocs/ChnA/data"][0] = 4
+    assert input_fingerprint(path) != before

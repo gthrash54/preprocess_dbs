@@ -102,8 +102,8 @@ def split_by_store(times, store, contacts=None):
         f"stim{contact}" in the order stimulated. t1 = first pulse - 2 ms, t2 = last pulse + 50 ms (her windows), but
         never at or past the next run's first pulse (0.1 ms before it)
     Raises ValueError when the store and times differ in length, a logged value isn't a contact number 1 to 8, a
-        contact comes back after another (two runs of it), a run has fewer than 2 pulses, or the runs aren't the
-        listed contacts
+        contact comes back after another (two runs of it), a run has fewer than 2 pulses, two runs are 2 ms apart
+        or less, or the runs aren't the listed contacts
     Same as Sarah's code for her switching-headstage blocks (preprocess.m:246-251: find(diff(ChnA.data)==1), then her
     usual windows), except: hers names the runs stim2, stim3, stim4 by position and splits only where the value goes
     up by one; here each run is named by its own logged contact, and a contact logged in two runs is refused
@@ -135,6 +135,12 @@ def split_by_store(times, store, contacts=None):
         raise ValueError(f"runs of {sizes} pulses: a run of fewer than 2 pulses isn't a stim contact's run")
     if len(sizes) > 1 and min(sizes.values()) < 0.5 * max(sizes.values()):
         warnings.warn(f"runs are uneven ({sizes} pulses); check the logged contacts")
+    #a run's window starts 2 ms before its first pulse: the run before must have ended by then
+    for k in range(1, len(order)):
+        gap = times[bounds[k]] - times[bounds[k] - 1]
+        if not gap > 0.002:
+            raise ValueError(f"contacts {order[k - 1]} and {order[k]} switch {gap * 1000:.2f} ms apart: under her 2 ms "
+                             "pre-pulse window, so the runs can't be windowed apart")
     out = {}
     for k, (name, idx) in enumerate(groups.items()):
         t1 = times[idx[0]] - 0.002

@@ -519,8 +519,9 @@ def segment_block(h5_path, leads_in_place, profile="stage1", contacts=(2, 3, 4),
         its pulse_rows says which rows of the stim table count ("all" for stage 1, as she uses every pulse)
     contacts: the stimulated contacts in the order they were stimulated, from the block table's stim_contacts (default
         (2, 3, 4); a retake that redid some contacts lists those, e.g. (4,) or (3, 4)). Passed to split_by_stim_contact.
-        None: the table lists none, and the file's ChnA store names each pulse's contact (stim_store; the switching
-        headstage of uh3002 and uh3003, which switches without a cable pause): split_by_store splits by it, as hers
+        None: the table lists none. A file with a ChnA store (stim_store; the switching headstage of uh3002 and
+        uh3003, which switches without a cable pause) is split by it (split_by_store), as hers, and contacts listed
+        must be the store's; a file without one needs contacts
     cut: None, or her hand cut from blocks.hand_fix's "rows": {"end": "first" or "last", "n", "of"}. The n rows at that
         end of the pulse table, counted after a pulse at exactly t = 0 is taken out (as hers), go before the split and
         into no segment; the table must have "of" rows then, the length her row numbers are for, and a first cut must
@@ -656,12 +657,11 @@ def segment_block(h5_path, leads_in_place, profile="stage1", contacts=(2, 3, 4),
         else:
             cut_rows = np.arange(len(times) - cut["n"], len(times))
         kept -= cut["n"]
-    if contacts is None:
-        store = stim_store(h5_path)
-        if store is None:
-            raise ValueError(f"{Path(h5_path).name}: no stim contacts were given and the file has no ChnA store that "
-                             "lines up with its pulse table")
-        runs = split_by_store(times[first:first + kept], store[first:first + kept])
+    store = stim_store(h5_path)
+    if store is not None: #the contact logged with each pulse splits the block; listed contacts must match it
+        runs = split_by_store(times[first:first + kept], store[first:first + kept], contacts=contacts)
+    elif contacts is None:
+        raise ValueError(f"{Path(h5_path).name}: no stim contacts were given and the file has no ChnA store")
     else:
         runs = split_by_stim_contact(times[first:first + kept], contacts=contacts)
 
@@ -1561,19 +1561,22 @@ def stim_store(h5_path):
     The stim contact the recording logged with each pulse, from the ChnA store of a switching-headstage file (uh3002,
     uh3003), or None when the file has none that lines up with its pulse table
     Input: a cleaned .h5 file
-    Returns: an int array, one contact per row of /stim, or None when there is no /epocs/ChnA, or its rows don't match
-        the pulse table's (another length, or an onset more than 1 us from the pulse's time)
+    Returns: the logged values as floats, one per row of /stim (split_by_store checks they are contact numbers), or
+        None when the file has no /epocs/ChnA store
+    Raises ValueError when the store is there and its rows don't match the pulse table's (another length of data or
+        onsets, or an onset more than 1 us from the pulse's time)
     """
     with h5py.File(h5_path, "r") as f:
-        if "epocs" not in f or "ChnA" not in f["epocs"] or "stim" not in f:
+        if "epocs" not in f or "ChnA" not in f["epocs"]:
             return None
         g = f["epocs"]["ChnA"]
-        if "data" not in g or "onset" not in g:
-            return None
+        if "data" not in g or "onset" not in g or "stim" not in f:
+            raise ValueError(f"{Path(h5_path).name}: the ChnA store has no data or onsets, or the file no pulse table")
         data, onset, times = g["data"][:], g["onset"][:], f["stim"]["time"][:]
-    if len(data) != len(times) or not np.allclose(onset, times, rtol=0, atol=1e-6):
-        return None
-    return np.asarray(data).astype(int)
+    if not len(data) == len(onset) == len(times) or not np.allclose(onset, times, rtol=0, atol=1e-6):
+        raise ValueError(f"{Path(h5_path).name}: the ChnA store ({len(data)} values, {len(onset)} onsets) doesn't line "
+                         f"up with the pulse table ({len(times)} rows)")
+    return np.asarray(data, dtype=float)
 
 
 def stim_contact_list(text) -> tuple | None:
@@ -1630,7 +1633,11 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
     if row["status"] != "match":
         raise errors.CaseNotSettled(f"{study_id} {block_name}: case-table status {row['status'] or 'blank'!r}")
     contacts = stim_contact_list(row["stim_contacts"])
-    from_store = contacts is None and not str(row["stim_contacts"]).strip() and stim_store(h5_path) is not None
+    try:
+        store = stim_store(h5_path)
+    except ValueError as error:
+        raise errors.BlockNotLaidOut(str(error)) from error
+    from_store = contacts is None and not str(row["stim_contacts"]).strip() and store is not None
     if contacts is None and not from_store:
         raise errors.StimContactsNotHandled(f"{study_id} {block_name}: stim contacts "
                                             f"{row['stim_contacts'] or 'blank'!r} in the block table")

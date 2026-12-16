@@ -335,7 +335,16 @@ def test_split_by_store_stops_a_window_before_the_next_run():
     ([2] * 5 + [3] * 5 + [9] * 4, "contact numbers 1 to 8"),
     ([2] * 5 + [3] * 5 + [2] * 4, "comes back"),
     ([2] * 1 + [3] * 9 + [4] * 4, "fewer than 2 pulses"),
+    ([2.9] * 5 + [3] * 5 + [4] * 4, "contact numbers 1 to 8"), #a fractional value isn't cut to a contact
+    ([2] * 5 + [3] * 5 + [8.9] * 4, "contact numbers 1 to 8"),
 ])
 def test_split_by_store_refuses_a_store_it_cant_trust(store, words):
     with pytest.raises(ValueError, match=words):
         split_by_store(_switched(), store)
+
+
+def test_split_by_store_refuses_runs_too_close_to_window_apart():
+    #a run's window starts 2 ms before its first pulse: 1 ms after the last run's pulse would hold that pulse
+    with pytest.raises(ValueError, match="2 ms"):
+        split_by_store([1.0, 1.06, 1.061, 1.121], [2, 2, 3, 3])
+    assert list(split_by_store([1.0, 1.06, 1.0625, 1.121], [2, 2, 3, 3])) == ["stim2", "stim3"]
