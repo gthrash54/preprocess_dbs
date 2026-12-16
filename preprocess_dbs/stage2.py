@@ -343,21 +343,26 @@ OUTPUTS = ("dbs_bipolar", "dbs_commonavg")
 RUN_PAD_S = (0.01, 0.6) #signal read before a run's rest marker and after its last pulse (a burst's 500 ms tail)
 
 
-def stim_plan(block_name: str, row: dict, n_runs: int) -> tuple:
+def stim_plan(block_name: str, row: dict, n_runs: int, targets: dict | None = None) -> tuple:
     """
     The stimulated lead and each run's stim contact, from the block's blocks.csv row
     Her REF:57-60 takes the contacts from the digits of the file name's first number; blocks.csv holds the same
     ("contact3" -> 3, "dbs2_5" -> 5) and, for a file of several runs, one contact per run ("2-3-4-5-6-7"), which are
     matched to the runs in time order (PROVISIONAL: the order isn't written down anywhere)
-    Lead: the digit after "dbs" or "lead" in the block name ("dbs2_5", "stage2_lead2"), else lead 1 when one lead is in
-    (her stage 2 builds pairs on lead 1 only)
-    Returns: (lead number, [contact per run])
+    A blank (and a file blocks.csv doesn't list: stage2_front's stand-in row) gives None for every run: run_stage2 then
+    takes each run's contact from its signal (flat_contact), as Garrett chose on 2026-12-15
+    Lead: the digit after "dbs" or "lead" in the block name ("dbs2_5", "stage2_lead2"), else the one target of
+    cases.csv the name holds ("STN", "Gpi": targets {1: "STN", 2: "GPi"}), else lead 1 when one lead is in (her stage 2
+    builds pairs on lead 1 only)
+    Returns: (lead number, [contact per run, or None per run for a blank])
     Raises errors.StimContactsNotHandled (E108) for contacts that aren't one digit per run ("3+ patch-" and the like:
     another protocol), a count that doesn't match the runs, or a lead the name doesn't give with two leads in
     """
     import re
     from preprocess_dbs import errors
     text = str(row.get("stim_contacts", "")).strip()
+    if not text:
+        return _plan_lead(block_name, row, targets), [None] * n_runs
     if not re.fullmatch(r"\d(-\d)*", text):
         raise errors.StimContactsNotHandled(f"{block_name}: stim contacts {text or 'blank'!r} in blocks.csv aren't one "
                                             "lead contact per run (the stage 2 protocol)")
@@ -367,9 +372,20 @@ def stim_plan(block_name: str, row: dict, n_runs: int) -> tuple:
     if len(contacts) != n_runs:
         raise errors.StimContactsNotHandled(f"{block_name}: {n_runs} run(s) in the file, {len(contacts)} stim "
                                             f"contact(s) in blocks.csv ({text}), so the runs can't be matched")
+    return _plan_lead(block_name, row, targets), contacts
+
+
+def _plan_lead(block_name: str, row: dict, targets: dict | None) -> int:
+    #the stimulated lead, for stim_plan: from "dbs<N>"/"lead<N>" in the name, else the one target the name holds, else
+    #lead 1 with one lead in
+    import re
+    from preprocess_dbs import errors
     m = re.search(r"(?:dbs|lead)(\d)", block_name.lower())
+    named = [k for k, t in (targets or {}).items() if str(t).strip() and str(t).strip().lower() in block_name.lower()]
     if m:
         lead = int(m.group(1))
+    elif len(named) == 1:
+        lead = named[0]
     elif str(row.get("leads_in_place", "")).strip() in ("1", "1.0"):
         lead = 1
     else:
@@ -377,7 +393,41 @@ def stim_plan(block_name: str, row: dict, n_runs: int) -> tuple:
                                             "stimulated")
     if lead not in (1, 2):
         raise errors.StimContactsNotHandled(f"{block_name}: lead {lead} in the name")
-    return lead, contacts
+    return lead
+
+
+def _times_listed(cases_dir, study_id: str, block: str, stage: str) -> int:
+    #how many rows of blocks.csv name this file (0 for a file the lab sheet doesn't list); _case_rows names a missing
+    #table
+    import pandas as pd
+    path = Path(cases_dir) / "blocks.csv"
+    if not path.is_file():
+        raise FileNotFoundError(f"no blocks.csv in the case-table folder {cases_dir}")
+    blocks = pd.read_csv(path, dtype=str, keep_default_na=False)
+    return int(((blocks["study_id"] == study_id) & (blocks["block"] == block) & (blocks["stage"] == stage)).sum())
+
+
+def _unlisted_row(cases_dir, study_id: str, block: str, stage: str):
+    #a stand-in blocks.csv row for a stage 2 file the table doesn't list: status "unlisted", no stim contacts (each
+    #run's comes from its signal), the leads in place from the study's targets in cases.csv, and its lead model
+    import pandas as pd
+    from preprocess_dbs import errors
+    path = Path(cases_dir) / "cases.csv"
+    if not path.is_file():
+        raise FileNotFoundError(f"no cases.csv in the case-table folder {cases_dir}")
+    cases = pd.read_csv(path, dtype=str, keep_default_na=False)
+    rows = cases[cases["study_id"] == study_id]
+    if len(rows) != 1:
+        raise errors.NotInCaseTable(f"{study_id} {stage} {block} isn't in blocks.csv, and {study_id} is listed "
+                                    f"{len(rows)} times in cases.csv, not once")
+    case = rows.iloc[0]
+    if not case["target1"].strip():
+        raise errors.NotInCaseTable(f"{study_id} {stage} {block} isn't in blocks.csv, and {study_id} has no target1 "
+                                    "in cases.csv")
+    row = {"study_id": study_id, "block": block, "stage": stage, "status": "unlisted", "stim_contacts": "",
+           "leads_in_place": "2" if case["target2"].strip() else "1",
+           "lead_model": case["lead_model"] if "lead_model" in cases else ""}
+    return row, rows[["study_id", "target1", "target2"]]
 
 
 def stage2_front(h5_path, cases_dir, block: dict) -> dict:
@@ -386,8 +436,10 @@ def stage2_front(h5_path, cases_dir, block: dict) -> dict:
     7, or version 6 for UH stage 2: the copies on Box), the stage 2 profile, its blocks.csv row (status match, a 1-3-3-1
     lead), a lead stream, the stage 2 labels (bv.label_bv) with at least one usable run, and each run's stim contact
     Input: as run_block; block is filled in as the facts are read
+    A file blocks.csv doesn't list runs on a stand-in row (_unlisted_row): block["listed"] is False and every run's
+    contact is None, for run_stage2 to read from the signal
     Returns: {"labels": label_bv's dict, "lead_stream", "fs", "start", "duration", "stim_lead", "contacts" ({run:
-        contact} for every run), "usable" (runs to average), "unusable" ({run: why}), "bads" (table_bads' tuple or None),
+        contact, or None when blocks.csv gives none} for every run), "usable" (runs to average), "unusable" ({run: why}), "bads" (table_bads' tuple or None),
         "clean_version"}
     Raises the coded errors run_stage2 lists, FileNotFoundError for a missing case table
     """
@@ -408,9 +460,15 @@ def stage2_front(h5_path, cases_dir, block: dict) -> dict:
     if cases_dir is None:
         raise errors.NotInCaseTable("no case-table folder was given, so the block's row can't be read",
                                     next_step="pass the folder holding blocks.csv and cases.csv (or set ERNA_CASES)")
-    row, targets = _case_rows(cases_dir, study_id, block_name, stage)
-    if row["status"] != "match":
-        raise errors.CaseNotSettled(f"{study_id} {block_name}: case-table status {row['status'] or 'blank'!r}")
+    #a file blocks.csv doesn't list at all (the lab sheet has no stage 2 rows for 7 UH studies) runs on a stand-in row
+    #from cases.csv: its lead from the name, each run's contact from its signal (stim_plan, flat_contact)
+    if _times_listed(cases_dir, study_id, block_name, stage) == 0:
+        row, targets = _unlisted_row(cases_dir, study_id, block_name, stage)
+    else:
+        row, targets = _case_rows(cases_dir, study_id, block_name, stage)
+        if row["status"] != "match":
+            raise errors.CaseNotSettled(f"{study_id} {block_name}: case-table status {row['status'] or 'blank'!r}")
+    block["listed"] = row["status"] != "unlisted"
     model = row["lead_model"].strip()
     block.update(lead_model=model, target1=targets.iloc[0]["target1"], target2=targets.iloc[0]["target2"])
     if LEAD_LAYOUTS.get(model) != setting(PROFILE, "lead_layout"):
@@ -441,7 +499,8 @@ def stage2_front(h5_path, cases_dir, block: dict) -> dict:
         raise errors.NoPulseLabels(f"{block_name} has no pulses (a rest or LFP recording)")
     labels = label_bv(times, amps)
     n_runs = len(np.unique(labels["runs"]))
-    lead, contacts = stim_plan(block_name, row, n_runs)
+    lead, contacts = stim_plan(block_name, row, n_runs,
+                               targets={1: targets.iloc[0]["target1"], 2: targets.iloc[0]["target2"]})
     block["stim_lead"] = f"lead{lead}"
     if not labels["usable_runs"]:
         raise errors.NoPulseLabels(f"{block_name}: no run is the stage 2 protocol ("
@@ -566,15 +625,61 @@ def loudest_contact(data, names, ttl, labels, fs: float, n: int = 20):
     Input: data: contacts x samples (before any is dropped); names; ttl: the run's pulse samples; labels: theirs
     Returns: (name, its median peak-to-peak), or ("", nan) when no pulse fits in the data
     """
+    sizes = artifact_sizes(data, names, ttl, labels, fs, n)
+    if not sizes:
+        return "", float("nan")
+    name = max(sizes, key=sizes.get)
+    return name, sizes[name]
+
+
+def artifact_sizes(data, names, ttl, labels, fs: float, n: int = 20) -> dict:
+    """
+    Each contact's stim artifact in a run: the median over up to n single pulses (or the run's first pulses, when it
+    has no single) of its peak-to-peak from the TTL to 0.5 ms after it
+    Input: as loudest_contact
+    Returns: {name: median peak-to-peak}, {} when no pulse fits in the data
+    """
     pick = [t for t, x in zip(ttl, labels) if x in ("single", "single_zero")] or \
         [t for t, x in zip(ttl, labels) if x and x != "rest"]
     span = _mround(0.0005 * fs)
     pick = [t for t in pick if 0 <= t and t + span < data.shape[1]][:n]
     if not pick:
-        return "", float("nan")
+        return {}
     p2p = np.median([np.ptp(data[:, t:t + span + 1], axis=1) for t in pick], axis=0)
-    k = int(np.argmax(p2p))
-    return names[k], float(p2p[k])
+    return {name: float(v) for name, v in zip(names, p2p)}
+
+
+FLAT_RATIO = 0.05 #a stim contact's artifact is at most this share of the loudest (0.012 to 0.023 in 48 known runs)
+FLAT_MARGIN = 5.0 #and the next quietest contact's is at least this many times its own (11 to 35 in those runs)
+
+
+def flat_contact(sizes: dict, lead: int, leave_out=()) -> tuple:
+    """
+    The stim contact of a run whose blocks.csv row gives none: the stimulated lead's contact that reads flat. In the 48
+    runs of the UH stage 2 files whose stim contact blocks.csv gives (2026-12-15), the stim contact was the quietest
+    contact of the lead in every one, its artifact 1.2 to 2.3% of the loudest, and the next quietest 11 to 35 times
+    larger; the loudest contact was never the stim contact (a segment of its row in 47). The stim contact isn't
+    recorded while it stimulates, as in stage 1
+    Input: sizes: artifact_sizes' {name: size}; lead: the stimulated lead; leave_out: names that can't be it (do-not-use
+        contacts, which can read flat when dead)
+    Returns: (contact number, how it was chosen) or (None, why not): refused unless the quietest is at most FLAT_RATIO
+        of the loudest, and the next quietest is more than FLAT_RATIO of the loudest (it doesn't read flat itself; 16%
+        or more in those runs) and at least FLAT_MARGIN times the quietest
+    """
+    own = {int(name.split("_c")[1]): v for name, v in sizes.items() if name.startswith(f"lead{lead}_c")}
+    loudest = max(own.values(), default=0.0)
+    candidates = {k: v for k, v in own.items() if f"lead{lead}_c{k}" not in set(leave_out)}
+    if len(candidates) < 2 or not loudest > 0:
+        return None, f"lead {lead} has {len(candidates)} usable contact(s) with an artifact to compare"
+    order = sorted(candidates, key=candidates.get)
+    quiet, second = order[0], order[1]
+    if not candidates[quiet] <= FLAT_RATIO * loudest:
+        return None, (f"no contact reads flat: the quietest, c{quiet}, has {candidates[quiet] / loudest:.1%} of the "
+                      f"loudest artifact (at most {FLAT_RATIO:.0%})")
+    if not (candidates[second] > FLAT_RATIO * loudest and candidates[second] >= FLAT_MARGIN * candidates[quiet]):
+        return None, f"c{quiet} and c{second} both read nearly flat, so the stim contact can't be told"
+    return quiet, (f"c{quiet} reads flat ({candidates[quiet] / loudest:.1%} of the loudest artifact; the next quietest, "
+                   f"c{second}, {candidates[second] / max(candidates[quiet], 1e-30):.0f} times its size)")
 
 
 ROWS = ({1}, {2, 3, 4}, {5, 6, 7}, {8}) #the 1-3-3-1 lead's levels
@@ -620,7 +725,7 @@ def run_stage2(h5_path, cases_dir, crop_ms=None, commonavg: str = "all", skip_pa
         lab, fs, start = front["labels"], front["fs"], front["start"]
         out["block"]["runs_left_out"] = "; ".join(f"run {r + 1}: {w}" for r, w in front["unusable"].items())
         bad_names = front["bads"][0] if front["bads"] is not None else set()
-        seen = {}
+        seen, no_contact = {}, {}
         for run in front["usable"]:
             idx = np.flatnonzero(lab["runs"] == run)
             contact = front["contacts"][run]
@@ -630,13 +735,24 @@ def run_stage2(h5_path, cases_dir, crop_ms=None, commonavg: str = "all", skip_pa
                 warnings.filterwarnings("ignore", message=".*(do-not-use|older than version 7|clean_dbs version 7).*")
                 raw = to_mne(h5_path, front["lead_stream"], t1, t2)
             i0 = int((t1 - start) * fs)
+            lead_names = [n for n in raw.ch_names if n.startswith("lead")]
+            ttl = np.round((lab["times"][idx] - start) * fs).astype(int) - i0
+            sizes = artifact_sizes(raw.get_data(picks=lead_names), lead_names, ttl, [lab["labels"][i] for i in idx], fs)
+            loud = max(sizes, key=sizes.get) if sizes else ""
+            loud_v = sizes[loud] if sizes else float("nan")
+            if contact is None: #blocks.csv gives none: the contact that reads flat (Garrett, 2026-12-15)
+                contact, how = flat_contact(sizes, front["stim_lead"],
+                                            leave_out=set(bad_names) | set(raw.info["bads"]))
+                if contact is None:
+                    no_contact[run] = how
+                    del raw
+                    continue
+                errors.warn(errors.StimContactFromArtifact, f"run {run + 1}: " +
+                            ("" if out["block"].get("listed", True) else "the file isn't in blocks.csv; ") +
+                            f"stim contact {contact} on lead {front['stim_lead']}: {how}")
             stim = f"lead{front['stim_lead']}_c{contact}"
             keep = [n for n in raw.ch_names if n.startswith("lead") and n != stim and n not in bad_names
                     and n not in raw.info["bads"]]
-            lead_names = [n for n in raw.ch_names if n.startswith("lead")]
-            ttl = np.round((lab["times"][idx] - start) * fs).astype(int) - i0
-            loud, loud_v = loudest_contact(raw.get_data(picks=lead_names), lead_names, ttl,
-                                           [lab["labels"][i] for i in idx], fs)
             if stim not in lead_names:
                 raise errors.StimContactsNotHandled(f"run {run + 1}: the stim contact {stim} isn't in the lead stream")
             data, orders = aic_detrend(raw.get_data(picks=keep))
@@ -674,7 +790,12 @@ def run_stage2(h5_path, cases_dir, crop_ms=None, commonavg: str = "all", skip_pa
             out["segments"][name] = segment
         #done only when every run of the file was usable and every run's DBS bipolar de-artifacted branch was made;
         #the 20 and 25 ms pairs hers leaves out don't count against it
+        if no_contact and not out["segments"]:
+            raise errors.StimContactsNotHandled("no run's stim contact could be read from its signal: " + "; ".join(
+                f"run {r + 1}: {w}" for r, w in no_contact.items()))
         problems = [f"run {r + 1} not usable: {w}" for r, w in front["unusable"].items()]
+        problems += [f"run {r + 1} left out: its stim contact can't be read from its signal ({w})"
+                     for r, w in no_contact.items()]
         notes = []
         for name, seg in out["segments"].items():
             bip = seg["cleaned"].get("dbs_bipolar", {})

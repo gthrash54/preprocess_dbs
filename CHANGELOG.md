@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+The switching headstage of uh3002 and uh3003 (G4, 2026-12-15):
+- A block whose stim contacts the block table leaves blank is split by the file's ChnA store, which logs the contact
+  with every pulse, when it lines up with the pulse table (`pipeline.stim_store`, `segment.split_by_store`), as her
+  code does for these two studies (preprocess.m:246-251). Each run is named by its logged contact; a contact logged
+  in two runs, a run of one pulse or a store that doesn't line up is refused. The block reports W106. A blank with no
+  store is still E108
+- Stage 2: a run whose stim contact blocks.csv doesn't give (a blank, or a file it doesn't list: the lab sheet has no
+  stage 2 rows for 7 UH studies, 17 files) takes the stimulated lead's contact that reads flat
+  (`stage2.flat_contact`): in the 48 known runs the stim contact was the quietest every time (1.2 to 2.3% of the
+  loudest artifact, the next quietest 11 to 35 times larger), and the loudest never was. Refused for the run unless
+  the quietest is at most 5% of the loudest and the next at least 5 times it; do-not-use contacts are left out of the
+  choice. W107 names the contact and the margins. An unlisted file runs on a stand-in row from cases.csv (status
+  "unlisted"); its lead comes from "dbs<N>" in the name or the one target the name holds
+- Stage 1 reads several lfp streams as one when they share a rate and start and hold no channel twice: the lead on
+  dbs1 and the strips on ecog. Windows must lie inside the shortest (four uh3003 ecog streams end 4096 samples early)
+
 Her hand cuts, the older pulse tables and uh3006 (G2, 2026-12-15):
 - `tables/hand_fixes.csv` has a `rows` column and a `cut_rows` fix: her cuts of a block's events by row number
   (preprocess.m:255-357) are copied, each checked against the block's pulse table first. uh3004 increment2_depth6

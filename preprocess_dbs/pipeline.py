@@ -16,7 +16,7 @@ from preprocess_dbs.deartifact import _measure_shift
 from preprocess_dbs.deartifact import deartifact_segment, check_gap, gap_samples, is_refractory
 from preprocess_dbs.postprocess import trim_to_artifact, crop_and_demean, postprocess_channel
 from preprocess_dbs import conditions
-from preprocess_dbs.segment import split_by_stim_contact
+from preprocess_dbs.segment import split_by_stim_contact, split_by_store
 from preprocess_dbs.segment import rest_window
 from preprocess_dbs.segment import stim_contact
 from preprocess_dbs.segment import mark_bad_stim_contact
@@ -518,7 +518,9 @@ def segment_block(h5_path, leads_in_place, profile="stage1", contacts=(2, 3, 4),
     profile: the PROFILES entry this block runs under (default "stage1"). Its block_split must be "cable_moves", and
         its pulse_rows says which rows of the stim table count ("all" for stage 1, as she uses every pulse)
     contacts: the stimulated contacts in the order they were stimulated, from the block table's stim_contacts (default
-        (2, 3, 4); a retake that redid some contacts lists those, e.g. (4,) or (3, 4)). Passed to split_by_stim_contact
+        (2, 3, 4); a retake that redid some contacts lists those, e.g. (4,) or (3, 4)). Passed to split_by_stim_contact.
+        None: the table lists none, and the file's ChnA store names each pulse's contact (stim_store; the switching
+        headstage of uh3002 and uh3003, which switches without a cable pause): split_by_store splits by it, as hers
     cut: None, or her hand cut from blocks.hand_fix's "rows": {"end": "first" or "last", "n", "of"}. The n rows at that
         end of the pulse table, counted after a pulse at exactly t = 0 is taken out (as hers), go before the split and
         into no segment; the table must have "of" rows then, the length her row numbers are for, and a first cut must
@@ -654,7 +656,14 @@ def segment_block(h5_path, leads_in_place, profile="stage1", contacts=(2, 3, 4),
         else:
             cut_rows = np.arange(len(times) - cut["n"], len(times))
         kept -= cut["n"]
-    runs = split_by_stim_contact(times[first:first + kept], contacts=contacts)
+    if contacts is None:
+        store = stim_store(h5_path)
+        if store is None:
+            raise ValueError(f"{Path(h5_path).name}: no stim contacts were given and the file has no ChnA store that "
+                             "lines up with its pulse table")
+        runs = split_by_store(times[first:first + kept], store[first:first + kept])
+    else:
+        runs = split_by_stim_contact(times[first:first + kept], contacts=contacts)
 
     #3 which streams the next steps load (the lfp one holds the leads and the ECoG strips), and the ones left out
     streams = block_streams(h5_path)
@@ -1547,6 +1556,26 @@ def check_streams(h5_path, profile: str) -> dict:
 _STIM_CONTACTS = re.compile(r"[1-8](-[1-8])*")
 
 
+def stim_store(h5_path):
+    """
+    The stim contact the recording logged with each pulse, from the ChnA store of a switching-headstage file (uh3002,
+    uh3003), or None when the file has none that lines up with its pulse table
+    Input: a cleaned .h5 file
+    Returns: an int array, one contact per row of /stim, or None when there is no /epocs/ChnA, or its rows don't match
+        the pulse table's (another length, or an onset more than 1 us from the pulse's time)
+    """
+    with h5py.File(h5_path, "r") as f:
+        if "epocs" not in f or "ChnA" not in f["epocs"] or "stim" not in f:
+            return None
+        g = f["epocs"]["ChnA"]
+        if "data" not in g or "onset" not in g:
+            return None
+        data, onset, times = g["data"][:], g["onset"][:], f["stim"]["time"][:]
+    if len(data) != len(times) or not np.allclose(onset, times, rtol=0, atol=1e-6):
+        return None
+    return np.asarray(data).astype(int)
+
+
 def stim_contact_list(text) -> tuple | None:
     """
     The block table's stim_contacts as contact numbers in the order they were stimulated, or None when it can't say.
@@ -1601,7 +1630,8 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
     if row["status"] != "match":
         raise errors.CaseNotSettled(f"{study_id} {block_name}: case-table status {row['status'] or 'blank'!r}")
     contacts = stim_contact_list(row["stim_contacts"])
-    if contacts is None:
+    from_store = contacts is None and not str(row["stim_contacts"]).strip() and stim_store(h5_path) is not None
+    if contacts is None and not from_store:
         raise errors.StimContactsNotHandled(f"{study_id} {block_name}: stim contacts "
                                             f"{row['stim_contacts'] or 'blank'!r} in the block table")
     #her hand-coded choices for this block (blocks.hand_fix): a block she skips is refused; her cut by row number goes
@@ -1629,6 +1659,9 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
         raise errors.BlockNotLaidOut(str(error)) from error
     block["stim_lead"] = f"lead{layout['stim_lead']}"
     layout["hand_dropped"] = {}
+    if from_store:
+        errors.warn(errors.StimContactsFromStore, f"{study_id} {block_name}: the block table lists no stim contacts; "
+                    f"the ChnA store gives {', '.join(layout['segments'])}")
     if cut is not None:
         errors.warn(errors.HandCutApplied, f"{study_id} {block_name}: the {cut['end']} {cut['n']} of {cut['of']} pulse "
                     f"rows left out, as hers: {fix['note']} ({fix['her_lines']})")
@@ -1657,28 +1690,41 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
         for seg_name in fix["segments"]:
             layout["segments"].pop(seg_name)
             layout["hand_dropped"][seg_name] = f"{fix['note']} ({fix['her_lines']})"
-    #run_block loads one lfp stream for the leads: it must hold every contact of the leads in place, and every
-    #segment's window must lie inside it. A rig with the leads on separate streams (the switching headstage of
-    #uh3002 and uh3003) waits for its overrides (unit U8)
+    #run_block loads the lfp streams together: most blocks have one (ecos) holding both leads and both strips; the
+    #switching headstage of uh3002 and uh3003 has the lead on dbs1 and the strips on ecog. Together they must hold
+    #every contact of the leads in place, at one rate and start, with no channel twice, and every segment's window
+    #must lie inside all of them
     lfp = [n for n, k in layout["streams"].items() if k == "lfp"]
-    if len(lfp) != 1:
-        raise errors.UnusableStream(f"{block_name} has {len(lfp)} lfp streams ({lfp}); stage 1 reads one stream "
-                                    "holding both leads", next_step="a switching-headstage block waits for unit U8")
+    standard, dnu, spans, rates = [], [], [], set()
     with h5py.File(h5_path, "r") as f:
-        g = f["streams"][lfp[0]]
-        standard, _ = _stream_names(g, lfp[0])
-        start, fs, n = float(g.attrs.get("start_time", 0.0)), float(g.attrs["fs"]), g["data"].shape[1]
-        dnu = g["channel_dnu"][:] if "channel_dnu" in g else np.zeros(len(standard), dtype=np.int8)
+        for stream in lfp:
+            g = f["streams"][stream]
+            names, _ = _stream_names(g, stream)
+            flags = g["channel_dnu"][:] if "channel_dnu" in g else np.zeros(len(names), dtype=np.int8)
+            if len(flags) != len(names):
+                raise errors.UnusableStream(f"stream {stream} has {len(names)} channels but {len(flags)} do-not-use "
+                                            "flags")
+            standard += names
+            dnu += list(flags)
+            start, fs, n = float(g.attrs.get("start_time", 0.0)), float(g.attrs["fs"]), g["data"].shape[1]
+            spans.append((start, start + n / fs))
+            rates.add((fs, start))
+    if len(rates) != 1:
+        raise errors.UnusableStream(f"the lfp streams {lfp} differ in sample rate or start ({sorted(rates)}), so they "
+                                    "can't be read as one recording")
+    twice = sorted({name for name in standard if standard.count(name) > 1})
+    if twice:
+        raise errors.UnusableStream(f"the lfp streams {lfp} both hold {twice}")
+    dnu = np.array(dnu, dtype=np.int8)
     if layout["bads"] is not None: #version 6: the table's names are to_mne's, as standard is
         dnu = np.array([1 if name in layout["bads"][0] else 0 for name in standard], dtype=np.int8)
     missing = [f"{lead}_c{k}" for lead in layout["leads"] for k in range(1, 9) if f"{lead}_c{k}" not in standard]
     if missing:
-        raise errors.UnusableStream(f"stream {lfp[0]} lacks lead contacts {missing}")
+        raise errors.UnusableStream(f"stream{'s' if len(lfp) > 1 else ''} {', '.join(lfp)} lack{'' if len(lfp) > 1 else 's'} "
+                                    f"lead contacts {missing}")
     #her preprocess.m:195-201: a block whose stimulated lead has fewer than 4 contacts left once the do-not-use ones are
     #out is skipped ("if contacts 2-3-4 aren't in the brain, then we aren't stimulating the brain"). Hers counts any 4
     #of the lead's 8, as here; whether it should ask for 2, 3 and 4 themselves is open (notes_for_walker.md)
-    if len(dnu) != len(standard):
-        raise errors.UnusableStream(f"stream {lfp[0]} has {len(standard)} channels but {len(dnu)} do-not-use flags")
     stim = f"lead{layout['stim_lead']}"
     contacts = {f"{stim}_c{k}" for k in range(1, 9)}
     usable = [name for name, bad in zip(standard, dnu) if name in contacts and not bad]
@@ -1686,11 +1732,12 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
         raise errors.TooFewLeadContacts(f"{stim}, the stimulated lead, has {len(usable)} contact(s) left once the "
                                         f"do-not-use ones are out ({', '.join(usable) or 'none'}); her code skips a "
                                         "block with fewer than 4")
-    end = start + n / fs
+    start, end = max(s for s, _ in spans), min(e for _, e in spans)
     for seg_name, segment in layout["segments"].items():
         if segment["t1"] < start or segment["t2"] > end:
             raise errors.BlockNotLaidOut(f"{seg_name}'s window {segment['t1']:.3f}-{segment['t2']:.3f} s runs outside "
-                                         f"stream {lfp[0]} ({start:.3f}-{end:.3f} s)")
+                                         f"stream{'s' if len(lfp) > 1 else ''} {', '.join(lfp)} "
+                                         f"({start:.3f}-{end:.3f} s)")
     return name, row, targets, layout
 
 
@@ -1813,6 +1860,11 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
                 if bads is not None:
                     warnings.filterwarnings("ignore", message=".*no do-not-use flags.*")
                 raw = to_mne(h5_path, lfp[0], segment["t1"], segment["t2"], confirmed_only=confirmed_only)
+                #a second lfp stream (the switching headstage's ecog beside dbs1): same rate, start and window, so the
+                #same samples; _stage1_front checked the rates, starts and windows
+                for stream in lfp[1:]:
+                    raw.add_channels([to_mne(h5_path, stream, segment["t1"], segment["t2"],
+                                             confirmed_only=confirmed_only)], force_update_info=True)
                 if bads is not None:
                     _mark_bads(raw, bads[0], "lfp")
                 raw = drop_absent_lead(raw, layout["absent_channels"])

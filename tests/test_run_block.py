@@ -576,3 +576,29 @@ def test_her_first_cut_must_end_at_a_pause(made_up, tmp_path, monkeypatch):
     _use_table(monkeypatch, _hand_fixes(tmp_path / "hand_fixes.csv", "cut_rows", rows=f"first 2 of {n}"))
     result = run_block(path, _cases(tmp_path / "cases"))
     assert (result["status"], result["code"]) == ("refused", "E120") and "pause over 3 s" in result["reason"]
+
+
+
+def test_a_switching_headstage_block_runs_from_its_store(tmp_path):
+    #uh3002 and uh3003: lead 1 on dbs1 and the strips on a shorter ecog stream, runs 0.5 s apart, the contacts logged
+    #in ChnA and none in the block table
+    path = tmp_path / "switching.h5"
+    make_block(path, switching=True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = run_block(path, _cases(tmp_path / "cases", stim_contacts=""))
+    assert (result["status"], result["code"]) == ("done", None)
+    assert set(result["segments"]) == {"stim2", "stim3", "stim4"}
+    assert "W106" in {getattr(w.category, "code", "") for w in caught}
+    #the strips on their own stream are read with the lead
+    assert result["segments"]["stim2"]["cleaned"]["ecog_bipolar"]["deartifacted"]
+    stim3 = set(result["measures"].loc[result["measures"]["stim_contact"] == "stim3", "channel"])
+    assert stim3 == set(PAIRS) - {"lead1_c3-lead1_c2", "lead1_c4-lead1_c3"}
+
+
+def test_a_switching_block_with_listed_contacts_splits_by_pauses_and_is_refused(tmp_path):
+    #a listed 2-3-4 means the pauses split it, and these runs are 0.5 s apart: E110, not a guess
+    path = tmp_path / "switching.h5"
+    make_block(path, switching=True)
+    result = run_block(path, _cases(tmp_path / "cases", stim_contacts="2-3-4"))
+    assert (result["status"], result["code"]) == ("refused", "E110")

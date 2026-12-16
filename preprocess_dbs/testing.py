@@ -36,6 +36,7 @@ _BURST_PERIOD_MS = 7.69 #130 Hz
 _SINGLE_PERIOD_MS = 49.99 #the leftover period TDT logs for a single (uh3021)
 _GROUP_GAP_S = 0.060 #from a group's last pulse to the next group's first
 _CABLE_PAUSE_S = 3.5 #longer than her 3 s cable-move rule
+_SWITCH_PAUSE_S = 0.5 #the switching headstage's pause between contacts, as in uh3002 and uh3003
 _FIRST_PULSE_S = 4.6 #with no impedance check, rest runs from 1 s to 0.5 s before this
 
 
@@ -124,7 +125,7 @@ def _add_pulses(data, fs, times, scales, weights, response_rows):
 
 def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: int = 3, noise_v: float = 0.0,
                seed: int = 0, confirmed: bool = True, impedance_s=(), clean_version: int = 7,
-               contacts=(2, 3, 4)) -> dict:
+               contacts=(2, 3, 4), switching: bool = False) -> dict:
     """
     Writes a made-up block in the cleaned clean_dbs version 7 format and returns what is in it
     Input:
@@ -144,6 +145,9 @@ def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: in
         the pipeline takes them from dnu_channels.csv, where the truth's "bads" would be ecog_a4 and muscle_3)
     contacts: TDT only, the stim contacts of lead 1 in the order stimulated, one run each with a cable pause between
         (default (2, 3, 4); a retake that redid some contacts, e.g. (3, 4) or (4,))
+    switching: TDT only, a switching-headstage block as uh3002 and uh3003 record one: lead 1 alone on a "dbs1" stream,
+        the strips on an "ecog" stream 4096 samples shorter (as in four uh3003 blocks), the runs 0.5 s apart (no cable
+        pause), and an /epocs/ChnA store that logs each pulse's contact. The block table should list no contacts
     Returns: the truth, a dict:
         "kind", "fs" (the lfp streams' rate), "lfp_streams" (stream names holding the leads), "leads_in_place" (1)
         "times", "labels": every pulse in stim-table order and its condition, in classify_pulses' names ("single",
@@ -188,7 +192,7 @@ def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: in
         t, c, p, lab = _pulse_table(start, n_reps, n_bursts)
         segments[f"stim{contact}"] = np.arange(len(times), len(times) + len(t))
         times += list(t); counts += list(c); periods += list(p); labels += lab
-        start = t[-1] + _CABLE_PAUSE_S
+        start = t[-1] + (_SWITCH_PAUSE_S if switching else _CABLE_PAUSE_S)
     #on the lfp sample grid, as clean_dbs stores them (a pulse is a sample of the stimulator's line). Moves each by at
     #most half a sample, well inside classify_pulses' 0.05 ms tolerance on the logged period
     times = np.round(np.array(times) * fs) / fs
@@ -261,7 +265,16 @@ def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: in
             if clean_version >= 7:
                 g.attrs["dnu_list"] = "listed"
 
-        if tdt:
+        if tdt and switching:
+            lead1 = [c for c in leads if c[1] == "lead1"]
+            data, flat = lfp_block(lead1, stim_runs)
+            write_stream("dbs1", data, fs, lead1, "lfp", bads, flat)
+            data, flat = lfp_block(ecog, stim_runs)
+            write_stream("ecog", data[:, :-4096], fs, ecog, "lfp", bads, flat)
+            emg_channels = [(f"emgg_{k}", "", "") for k in range(1, 5)]
+            write_stream("emgg", emg, emg_fs, emg_channels, "emg", ["emgg_3"])
+            bads = bads + ["emgg_3"]
+        elif tdt:
             data, flat = lfp_block(ecog + leads, stim_runs)
             write_stream("ecos", data, fs, ecog + leads, "lfp", bads, flat)
             emg_channels = [(f"emgg_{k}", "", "") for k in range(1, 5)]
@@ -287,6 +300,13 @@ def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: in
             stim.create_dataset("period_ms", data=np.array(periods, dtype=float))
             stim.create_dataset("voice", data=np.array([b"A"] * n, dtype=object), dtype=h5py.string_dtype("ascii"))
             stim.create_dataset("source", data=np.array([b"PeA_"] * n, dtype=object), dtype=h5py.string_dtype("ascii"))
+            if switching: #the contact logged with each pulse, row for row with the pulse table
+                chna = f.create_group("epocs").create_group("ChnA")
+                logged = np.zeros(n, dtype=float)
+                for seg, rows in segments.items():
+                    logged[rows] = int(seg[len("stim"):])
+                chna.create_dataset("data", data=logged)
+                chna.create_dataset("onset", data=times)
         else:
             stim.create_dataset("count", data=-np.ones(n, dtype=np.int64))
             stim.create_dataset("period_ms", data=np.full(n, np.nan))
@@ -317,7 +337,8 @@ def make_block(path, kind: str = "tdt_increment", n_reps: int = 10, n_bursts: in
     #if the first pulse comes more than 3 s after that start
     start = max(impedance_s) + 9 if len(impedance_s) else 1.0
     rest = (start, times[0] - 0.5) if times[0] > start + 3 else None
-    return {"kind": kind, "fs": fs, "lfp_streams": ["ecos"] if tdt else ["ecog", "lead"], "leads_in_place": 1,
+    return {"kind": kind, "fs": fs, "lfp_streams": (["dbs1", "ecog"] if switching else ["ecos"]) if tdt else
+            ["ecog", "lead"], "leads_in_place": 1,
             "times": times, "labels": labels, "segments": segments, "stim_contacts": stim_contacts,
             "weights": weights, "bads": bads,
             "rest": rest if tdt else None}
@@ -578,7 +599,7 @@ def bv_stim_times(reps: int = 2, singles: bool = True, pair_isis=None, runs: int
 def make_stage2_block(path, reps: int = 2, runs: int = 1, singles: bool = True, block: str = "contact2",
                       subject: str = "SYN2", leads: int = 1, fs: float = 50000.0, artifact_v: float = 0.05,
                       noise_v: float = 1e-7, rest_s: float = 1.5, run_gap_s: float = 3.0, clean_version: int = 6,
-                      seed: int = 0, amplitudes: bool = True) -> dict:
+                      seed: int = 0, amplitudes: bool = True, flat=None) -> dict:
     """
     Writes a made-up UH stage 2 recording (BrainVision, externalized leads) in the cleaned clean_dbs format: the stage
     2 protocol (bv_stim_times(reps, singles, runs=runs)) on a lead stream of 8 contacts per lead (dbs1..dbs16, groups
@@ -589,6 +610,8 @@ def make_stage2_block(path, reps: int = 2, runs: int = 1, singles: bool = True, 
         leads: 1 or 2 in the stream; clean_version: 6 (as the copies on Box: no do-not-use flags) or 7;
         amplitudes: write amplitude_ua (3000 uA, 0 for the rest markers; the first run only when runs > 1, as the
         stimulator file matched the first run only)
+        flat: None, or one lead 1 contact per run that reads flat (noise only) through its run, as a stim contact does
+        while it stimulates
     Returns: {"fs", "times", "labels" (bv_stim_times'), "runs"}
     """
     rng = np.random.default_rng(seed)
@@ -602,6 +625,10 @@ def make_stage2_block(path, reps: int = 2, runs: int = 1, singles: bool = True, 
     pulses = times[[i for i, x in enumerate(made["labels"]) if x != "rest"]]
     stim_rows = [i for i, (_, g, _) in enumerate(names) if g == "lead1"]
     _add_pulses(data, fs, pulses, scales, np.array([int(names[i][2]) / 8 for i in stim_rows]), stim_rows)
+    for run, contact in enumerate(flat or ()):
+        on = times[made["runs"] == run]
+        i0, i1 = int((on[0] - 0.01) * fs), int((on[-1] + 0.05) * fs)
+        data[[i for i, (_, g, c) in enumerate(names) if g == "lead1" and c == str(contact)], i0:i1] = 0.0
     data += rng.normal(0, noise_v, data.shape)
     amps = np.full(len(times), np.nan)
     if amplitudes:

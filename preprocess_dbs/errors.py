@@ -157,7 +157,8 @@ class StimContactsNotHandled(ErnaError):
     can't name the block's runs (pipeline.run_block). Stage 2: contacts that aren't one digit per run."""
     code = "E108"
     next_step = ("fill the block's stim_contacts in blocks.csv (contact digits in the order stimulated, e.g. 2-3-4 or "
-                 "3-4); a switching-headstage block (uh3002, uh3003) waits for its ChnA split")
+                 "3-4); a blank is read from the file's ChnA store when it has one (the switching headstage of uh3002 "
+                 "and uh3003)")
 
 
 class NotAnIncrementRun(ErnaError):
@@ -259,6 +260,21 @@ class HandCutApplied(ErnaWarning):
     segment (tables/hand_fixes.csv, fix "cut_rows"; pipeline.segment_block)."""
     code = "W105"
     next_step = "nothing: the cut is hers and was checked against the block's pulse table; the reason names her note"
+
+
+class StimContactsFromStore(ErnaWarning):
+    """The block table lists no stim contacts, and the file's ChnA store, which logs the contact with every pulse,
+    gave them (the switching headstage of uh3002 and uh3003; pipeline.segment_block, segment.split_by_store)."""
+    code = "W106"
+    next_step = "nothing: her code splits these blocks by the same store (preprocess.m:246-251); the reason names the runs"
+
+
+class StimContactFromArtifact(ErnaWarning):
+    """A stage 2 run's stim contact was read from its signal: the contact that reads flat while the others carry the
+    artifact, because blocks.csv gives none (a blank, or a file it doesn't list) (stage2.flat_contact)."""
+    code = "W107"
+    next_step = ("nothing, unless the lab's notes say otherwise: in the 48 known runs the flat contact was the stim "
+                 "contact every time; the reason gives the margins")
 
 
 class RestNotUsable(ErnaWarning):
