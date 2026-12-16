@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+Her hand cuts, the older pulse tables and uh3006 (G2, 2026-12-15):
+- `tables/hand_fixes.csv` has a `rows` column and a `cut_rows` fix: her cuts of a block's events by row number
+  (preprocess.m:255-357) are copied, each checked against the block's pulse table first. uh3004 increment2_depth6
+  (first 25: a 25-pulse run before a 5.0 s pause), uh3014 increment1_depth3 (first 47: before an 8.2 s pause), uh3015
+  increment1_depth6 (last 16: one burst-with-probes train with 6 of its 10 probes) and uh3001 increment2_depth6 (her
+  end at pulse 2601: a 47-pulse run after a 7.7 s pause). Rows count after a pulse at t = 0 is taken out, as hers,
+  and a cut runs only on a table of the length her rows are for (E120 otherwise). The cut rows are in no segment and
+  get no label (`block_labels(drop_rows=)`); a segment bordering cut rows stops 10 us short of them, so no cut pulse
+  is in its window and its last epoch still fits. A first cut must end at a pause over 3 s, as both of hers do.
+  The block reports W105 (`HandCutApplied`) with her note
+- A count of -1 on TDT's pulse at exactly t = 0 no longer makes a stage 1 file look like BrainVision
+  (`group_sizes_logged`): the uh3001 and uh3006 files have no CntA row for that pulse, which Sarah drops, and their
+  8 increment blocks were refused (E111)
+- Her uh3006 pulse-walk stop (parse.m:169-172: rows 466 and 520 of two segments, every uh3006 block) isn't copied:
+  the three runs of each block log the same counts and periods there, the stop rows are ordinary burst starts, and
+  the labels here come from each row's count and period, not her walk. The six uh3006 rows are out of the table, so
+  those blocks run whole. Listed in notes_for_walker.md
+- uh3001 and uh3006 get their pairs and bursts labeled. Their stimulator logs half the gap it fires (a pair logged
+  0.25 ms apart fires 0.49 ms apart), so no pair or burst checked out against the pulse times and only singles were
+  averaged; the de-artifacted branch failed for want of a refractory pair (E501). `block_labels(doubled=)` doubles
+  every row's logged period first for `conditions.is_doubled` studies, as her separate pair table for them does
+  (parse.m:244-320); on their 19 blocks every pulse is then labeled. The t = 0 pulse is left out of the labelling. Pairs are named by the gap fired (`paired_0.50`, `paired_30.76`)
+- Checked on the cleaned copies: 14 of the 15 blocks refused E111 or E120 now lay out (`erna check`); uh3014
+  increment1_depth1_v2 stays refused (she skips it)
+
 Blocks of some contacts (G1, 2026-12-15):
 - A stage 1 increment block now runs under the stim contacts the block table lists, in rising order, one run per
   contact between pauses over 3 s: a retake of contact 4 alone is one segment `stim4`, a retake of 3 and 4 is `stim3`

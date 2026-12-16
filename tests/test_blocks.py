@@ -71,21 +71,22 @@ def test_every_increment_row_in_the_block_table(cases_dir):
 import csv
 from preprocess_dbs.blocks import hand_fix, HAND_FIXES
 
-_FIX_HEADER = ["study_id", "block", "fix", "segments", "her_lines", "note"]
+_FIX_HEADER = ["study_id", "block", "fix", "segments", "rows", "her_lines", "note"]
 
 
 def _fix_table(path, rows):
+    #rows of 6 values leave the rows column blank; rows of 7 give it
     with open(path, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(_FIX_HEADER)
-        writer.writerows(rows)
+        writer.writerows(r[:4] + [""] + r[4:] if len(r) == 6 else r for r in rows)
     return path
 
 
 def test_the_shipped_hand_fix_table_reads():
     with open(HAND_FIXES, newline="") as f:
         rows = list(csv.DictReader(f))
-    assert len(rows) == 23
+    assert len(rows) == 17
     for row in rows:
         #every row is an increment block name without a do-not-use mark: her listing drops names containing dnu
         parsed = parse_block_name(row["block"])
@@ -93,7 +94,12 @@ def test_the_shipped_hand_fix_table_reads():
         assert hand_fix(row["study_id"], row["block"]) is not None
     fix = hand_fix("uh3004", "increment1_depth6")
     assert (fix["fix"], fix["segments"], fix["her_lines"]) == ("drop_segments", ["stim4"], "preprocess.m:268-270")
-    assert hand_fix("uh3015", "increment1_depth6")["segments"] == []
+    fix = hand_fix("uh3015", "increment1_depth6")
+    assert (fix["fix"], fix["segments"], fix["rows"]) == ("cut_rows", [], {"end": "last", "n": 16, "of": 2480})
+    assert hand_fix("uh3014", "increment1_depth3")["rows"] == {"end": "first", "n": 47, "of": 2648}
+    assert hand_fix("uh3004", "increment1_depth6")["rows"] is None
+    #her uh3006 pulse-walk stop isn't copied (see the table's history in CHANGELOG.md): no uh3006 row
+    assert all(row["study_id"] != "uh3006" for row in rows)
     assert hand_fix("uh3021", "increment1_depth1") is None
     #a study's other blocks aren't caught by a listed one: the match is on the whole name
     assert hand_fix("uh3004", "increment1_depth6_v2") is None
@@ -114,12 +120,40 @@ def test_hand_fix_reads_a_given_table(tmp_path):
     ([["s1", "increment1_depth1", "refuse", "", "x.m:1", " "]], "breaks the format"),
     ([["s1", "increment1_depth1", "refuse", "", "x.m:1", "n"], ["s1", "increment1_depth1", "refuse", "", "x.m:2", "m"]],
      "twice"),
+    ([["s1", "increment1_depth1", "cut_rows", "", "", "x.m:1", "n"]], "breaks the format"),
+    ([["s1", "increment1_depth1", "cut_rows", "", "first 25", "x.m:1", "n"]], "breaks the format"),
+    ([["s1", "increment1_depth1", "cut_rows", "", "first 0 of 10", "x.m:1", "n"]], "breaks the format"),
+    ([["s1", "increment1_depth1", "cut_rows", "", "last 10 of 10", "x.m:1", "n"]], "breaks the format"),
+    ([["s1", "increment1_depth1", "cut_rows", "stim4", "last 2 of 10", "x.m:1", "n"]], "breaks the format"),
+    ([["s1", "increment1_depth1", "refuse", "", "first 2 of 10", "x.m:1", "n"]], "breaks the format"),
+    ([["s1", "increment1_depth1", "drop_segments", "stim4", "first 2 of 10", "x.m:1", "n"]], "breaks the format"),
+    ([["s1", "increment1_depth1", "drop_segments", "stim4;stim4", "x.m:1", "n"]], "breaks the format"),
 ])
 def test_a_broken_hand_fix_table_raises(tmp_path, rows, words):
     #a broken row anywhere stops every lookup, not just the broken block's
     table = _fix_table(tmp_path / "t.csv", rows)
     with pytest.raises(ValueError, match=words):
         hand_fix("someone_else", "increment1_depth9", path=table)
+
+
+@pytest.mark.parametrize("line", ["s1,increment1_depth1,refuse,,,x.m:35,36,she skips",
+                                  "s1,increment1_depth1,refuse,,,x.m:35"])
+def test_a_hand_fix_row_with_a_field_too_many_or_few_raises(tmp_path, line):
+    table = tmp_path / "t.csv"
+    table.write_text("study_id,block,fix,segments,rows,her_lines,note\n" + line + "\n")
+    with pytest.raises(ValueError, match="fields"):
+        hand_fix("s1", "increment1_depth1", path=table)
+
+
+def test_padded_hand_fix_cells_still_match(tmp_path):
+    table = tmp_path / "t.csv"
+    table.write_text("study_id,block,fix,segments,rows,her_lines,note\nuh3014 , increment1_depth4_v2,refuse,,,x.m:1,n\n")
+    assert hand_fix("uh3014", "increment1_depth4_v2", path=table)["fix"] == "refuse"
+
+
+def test_a_cut_rows_row_reads(tmp_path):
+    table = _fix_table(tmp_path / "t.csv", [["s1", "increment1_depth2", "cut_rows", "", "first 25 of 2626", "x.m:1", "n"]])
+    assert hand_fix("s1", "increment1_depth2", path=table)["rows"] == {"end": "first", "n": 25, "of": 2626}
 
 
 def test_a_hand_fix_table_with_other_columns_raises(tmp_path):

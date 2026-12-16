@@ -15,8 +15,8 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from preprocess_dbs import errors
-from preprocess_dbs.pipeline import _stage1_front, _text, block_labels, check_streams
+from preprocess_dbs import conditions, errors
+from preprocess_dbs.pipeline import _stage1_front, _text, block_labels, check_streams, group_sizes_logged
 
 #the clean_dbs file version this toolbox reads (clean_dbs version.py CLEAN_VERSION). Version 7 brought the channel
 #do-not-use flags and the case status
@@ -100,8 +100,9 @@ def recording_facts(h5_path) -> dict:
     Returns: {"clean_version", "subject", "block", "stage", "cohort", "case_status" (clean_dbs's own cross-check),
         "streams": {name: {"type", "device", "fs", "units", "channels"}},
         "pulses": rows in the stim table (0 without one), "confirmed": how many clean_dbs is sure of,
-        "group_sizes": True if every row has a group size (count >= 1, as TDT logs), False if any row hasn't (the
-            BrainVision tables have -1), None with no pulses}
+        "group_sizes": True if every row has a group size (count >= 1, as TDT logs; a pulse at exactly t = 0 may have
+            none, pipeline.group_sizes_logged), False if any other row hasn't (the BrainVision tables have -1), None
+            with no pulses}
     """
     with h5py.File(h5_path, "r") as f:
         info = {k: _text(v) for k, v in f["info"].attrs.items()} if "info" in f else {}
@@ -121,7 +122,7 @@ def recording_facts(h5_path) -> dict:
             facts["group_sizes"] = None
         else:
             counts = stim["count"][:] if "count" in stim else np.array([])
-            facts["group_sizes"] = bool(len(counts) == n and np.all(counts >= 1))
+            facts["group_sizes"] = group_sizes_logged(stim["time"][:], counts)
     return facts
 
 
@@ -286,7 +287,8 @@ def _check_stage1(path, cases_dir, profile, report):
     #check_block's stage 1 questions: run_block's own front checks, then each segment's labels
     _, _, _, layout = _stage1_front(path, cases_dir, profile, report["block"])
     report.update(dropped_streams=layout["dropped_streams"], rest=layout["rest"])
-    _, labels = block_labels(path, profile)
+    _, labels = block_labels(path, profile, drop_rows=layout["cut_rows"],
+                             doubled=conditions.is_doubled(report["block"]["study_id"]))
     labels = np.asarray(labels, dtype=object)
     for name, segment in layout["segments"].items():
         seg_labels = labels[segment["pulses"]]

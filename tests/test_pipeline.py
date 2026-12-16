@@ -23,7 +23,7 @@ def _three_runs(start=30.0):
 
 
 def _fake_block(path, times=None, impedance=None, flags=True, confirmed=None,
-                streams=(("ecos", "lfp"), ("emgg", "emg"), ("mic_", "audio"))):
+                streams=(("ecos", "lfp"), ("emgg", "emg"), ("mic_", "audio")), counts=None):
     #a small file laid out like a clean_dbs output, holding only what segment_block reads: the stim table, the impedance
     #checks ({amplifier: times}) and each stream's type
     times = _three_runs() if times is None else np.asarray(times, dtype=float)
@@ -33,7 +33,8 @@ def _fake_block(path, times=None, impedance=None, flags=True, confirmed=None,
         s.create_dataset("time", data=times)
         s.create_dataset("voice", data=np.array(["A"] * len(times), dtype="S1"))
         s.create_dataset("confirmed", data=confirmed)
-        s.create_dataset("count", data=np.ones(len(times), dtype=int)) #TDT logs a group size per pulse (all singles here)
+        #TDT logs a group size per pulse (all singles here, unless counts are given)
+        s.create_dataset("count", data=np.ones(len(times), dtype=int) if counts is None else np.asarray(counts, dtype=int))
         if flags:
             fl = f.create_group("flags")
             for amp, checks in (impedance or {}).items():
@@ -309,7 +310,8 @@ def test_a_recording_holding_only_the_absent_lead_raises():
 
 def test_one_lead_in_place_stimulates_lead1_and_leaves_out_lead2(tmp_path):
     block = segment_block(_fake_block(tmp_path / "b.h5"), 1)
-    assert list(block) == ["streams", "dropped_streams", "leads", "stim_lead", "absent_channels", "segments", "rest"]
+    assert list(block) == ["streams", "dropped_streams", "leads", "stim_lead", "absent_channels", "segments", "rest",
+                           "cut_rows"]
     assert block["streams"] == {"ecos": "lfp", "emgg": "emg"}
     assert block["dropped_streams"] == {"mic_": "audio"} #named, so a report can say what wasn't read
     assert block["leads"] == ["lead1"]
@@ -403,6 +405,72 @@ def test_pulse_at_time_zero_does_not_use_up_the_lone_first_pulse_rule(tmp_path):
     times = [0.0, 10.0, 20.0, 20.1, 30.0, 30.1, 40.0, 40.1]
     block = segment_block(_fake_block(tmp_path / "b.h5", times=times), 1)
     assert [list(s["pulses"]) for s in block["segments"].values()] == [[2, 3], [4, 5], [6, 7]]
+
+
+def test_her_first_cut_leaves_a_short_run_out(tmp_path):
+    #a 3-pulse run at 10 s before the 3 runs from 30 s (her uh3004 and uh3014 cuts): 3 pauses, refused as it is; her
+    #cut of the first 3 rows leaves 2 pauses and the rows keep their stim-table numbers
+    times = np.concatenate([[10.0, 10.05, 10.1], _three_runs()])
+    path = _fake_block(tmp_path / "b.h5", times=times)
+    with pytest.raises(ValueError, match="found 3 cable moves"):
+        segment_block(path, 1)
+    block = segment_block(path, 1, cut={"end": "first", "n": 3, "of": 18})
+    assert [list(s["pulses"]) for s in block["segments"].values()] == [[3, 4, 5, 6, 7], [8, 9, 10, 11, 12],
+                                                                       [13, 14, 15, 16, 17]]
+    assert list(block["cut_rows"]) == [0, 1, 2]
+    assert block["rest"] == pytest.approx((1, 9.5)) #rest still ends before the first pulse logged
+
+
+def test_her_cut_counts_rows_after_the_time_zero_pulse(tmp_path):
+    #as hers (preprocess.m:216-221 before 294-304): the t = 0 pulse is out first, so "first 3" are rows 1-3
+    times = np.concatenate([[0.0, 10.0, 10.05, 10.1], _three_runs()])
+    block = segment_block(_fake_block(tmp_path / "b.h5", times=times), 1, cut={"end": "first", "n": 3, "of": 18})
+    assert list(block["cut_rows"]) == [1, 2, 3]
+    assert list(block["segments"]["stim2"]["pulses"]) == [4, 5, 6, 7, 8]
+
+
+def test_her_last_cut_keeps_its_first_pulse_out_of_the_window(tmp_path):
+    #2 pulses 49.99 ms after the last kept one (her uh3015 cut): stim4's window stops 0.1 ms before the first of them,
+    #not 50 ms after its last pulse
+    last = _three_runs()[-1]
+    times = np.concatenate([_three_runs(), [last + 0.04999, last + 0.06]])
+    block = segment_block(_fake_block(tmp_path / "b.h5", times=times), 1, cut={"end": "last", "n": 2, "of": 17})
+    assert list(block["segments"]["stim4"]["pulses"]) == [10, 11, 12, 13, 14]
+    assert list(block["cut_rows"]) == [15, 16]
+    assert block["segments"]["stim4"]["t2"] == pytest.approx(last + 0.04999 - 0.00001)
+    assert block["segments"]["stim3"]["t2"] == pytest.approx(_three_runs()[9] + 0.05)
+
+
+def test_her_cut_for_a_table_of_another_length_is_refused(tmp_path):
+    path = _fake_block(tmp_path / "b.h5", times=np.concatenate([[10.0], _three_runs()]))
+    with pytest.raises(errors.HandFixNotBuilt, match="pulse table of 20 rows"):
+        segment_block(path, 1, cut={"end": "first", "n": 1, "of": 20})
+
+
+def test_a_time_zero_pulse_without_a_count_still_splits(tmp_path):
+    #uh3001 and uh3006: TDT's t = 0 pulse has no CntA row (count -1 in the cleaned file); every other row has one
+    times = np.concatenate([[0.0], _three_runs()])
+    counts = [-1] + [1] * 15
+    block = segment_block(_fake_block(tmp_path / "b.h5", times=times, counts=counts), 1)
+    assert list(block["segments"]["stim2"]["pulses"]) == [1, 2, 3, 4, 5]
+    #a -1 anywhere else is still a BrainVision-like table
+    counts = [1] * 8 + [-1] + [1] * 7
+    with pytest.raises(errors.WrongProfile, match="no group size"):
+        segment_block(_fake_block(tmp_path / "c.h5", times=times, counts=counts), 1)
+
+
+@pytest.mark.parametrize("times, counts, expected", [
+    ([0.0, 10.8, 10.83], [-1, 2, 2], True),
+    ([10.8, 10.83], [2, 2], True),
+    ([0.0, 10.8, 10.83], [-1, -1, -1], False),
+    ([10.8, 10.83], [-1, 2], False),
+    ([0.0], [-1], False),
+    ([], [], False),
+    ([10.8, 10.83], [2], False),
+])
+def test_group_sizes_logged(times, counts, expected):
+    from preprocess_dbs.pipeline import group_sizes_logged
+    assert group_sizes_logged(times, counts) is expected
 
 
 def test_rest_starts_9_s_after_the_last_check_on_any_amplifier(tmp_path):
