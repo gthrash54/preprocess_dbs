@@ -186,14 +186,20 @@ def test_a_segment_without_a_single_is_refused(made_up, tmp_path, monkeypatch):
 
 
 def test_a_stage2_file_goes_to_the_stage2_front(tmp_path):
-    #the stage 2 path is built (E3): a stage 2 file is checked by its front, here refused for having no blocks.csv row
+    #the stage 2 path is built (E3): a stage 2 file is checked by its front. One blocks.csv doesn't list goes on with a
+    #stand-in row from cases.csv, and this made-up recording isn't the stage 2 protocol (E202); with its study missing
+    #from cases.csv too, it is refused at the case tables (E106)
     path = tmp_path / "bv.h5"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         make_block(path, kind="brainvision")
     report = check_block(path, _cases(tmp_path / "cases"))
-    assert (report["status"], report["code"], report["profile"]) == ("refused", "E106", "stage2")
-    assert report["segments"] == {}
+    assert (report["status"], report["code"], report["profile"]) == ("refused", "E202", "stage2")
+    assert report["segments"] == {} and report["block"]["listed"] is False
+    cases = _cases(tmp_path / "cases2")
+    (cases / "cases.csv").write_text("study_id,target1,target2,lead_model\n")
+    report = check_block(path, cases)
+    assert (report["status"], report["code"]) == ("refused", "E106")
 
 
 def test_not_a_cleaned_file_is_refused(tmp_path):
@@ -253,7 +259,14 @@ def _set_no_lead1(f):
 
 
 def _set_two_lfp(f):
+    #a second lfp stream holding the same channels: the streams can't be read as one recording
     f.copy(f["streams"]["ecos"], f["streams"], "ecos2")
+
+
+def _set_two_rates(f):
+    #a second lfp stream at another rate: can't be read beside the first
+    f.copy(f["streams"]["ecos"], f["streams"], "ecos2")
+    f["streams"]["ecos2"].attrs["fs"] = 24414.0625
 
 
 def _set_late_start(f):
@@ -264,7 +277,7 @@ def _set_late_start(f):
     (_set_units, "'mV'", "E113"), (_set_low_fs, "8000 Hz low-pass", "E113"), (_set_side_groups, "lead_left", "E113"),
     (_set_repeated_contact, "lead1_c1", "E113"), (_set_inf_fs, "no usable sample rate", "E113"),
     (_set_short_names, "names", "E113"), (_set_no_lead1, "lacks lead contacts", "E113"),
-    (_set_two_lfp, "2 lfp streams", "E113"), (_set_late_start, "runs outside", "E110"),
+    (_set_two_lfp, "both hold", "E113"), (_set_two_rates, "differ in sample rate or start", "E113"), (_set_late_start, "runs outside", "E110"),
 ])
 def test_unusable_streams_are_refused(made_up, tmp_path, change, words, code):
     path = _copy(made_up, tmp_path, change)

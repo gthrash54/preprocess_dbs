@@ -107,9 +107,10 @@ def test_refusals(tmp_path):
     make_stage2_block(tmp_path / "erp.h5", reps=1, block="erp")
     r = _run(tmp_path / "erp.h5", _cases(tmp_path / "c", "SYN2", "erp", "3+ patch-"))
     assert (r["status"], r["code"]) == ("refused", "E108")
+    #a blank: each run's contact from its flat contact, and here none reads flat
     make_stage2_block(tmp_path / "dbs1.h5", reps=1, block="dbs1", leads=2, runs=2)
     r = _run(tmp_path / "dbs1.h5", _cases(tmp_path / "c2", "SYN2", "dbs1", "", leads="2"))
-    assert (r["status"], r["code"]) == ("refused", "E108")
+    assert (r["status"], r["code"]) == ("refused", "E108") and "reads flat" in r["reason"]
 
 
 def test_stim_plan():
@@ -168,3 +169,62 @@ def test_the_loudest_contact():
     assert stage2.loudest_contact(data, ["a", "b", "c"], [100, 300, 500], ["single"] * 3, 50000.0) == ("b", 4.0)
     assert stage2.loudest_contact(data, ["a", "b", "c"], [990], ["single"], 50000.0)[0] == ""
     assert stage2.same_row(2, 4) and stage2.same_row(5, 7) and not stage2.same_row(4, 7) and not stage2.same_row(1, 2)
+
+
+
+def test_a_file_blocks_csv_doesnt_list_runs_on_its_flat_contacts(tmp_path):
+    #7 UH studies have no stage 2 rows: the lead from the name's target, each run's contact from the one that reads flat
+    make_stage2_block(tmp_path / "STN.h5", reps=2, block="STN", leads=2, runs=2, flat=(3, 6), noise_v=1e-9)
+    cases = _cases(tmp_path / "c", "SYN2", "other", "2", leads="2")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        r = run_block(tmp_path / "STN.h5", cases, "stage2")
+    assert r["code"] is None and list(r["segments"]) == ["stim3", "stim6"]
+    assert r["block"]["stim_lead"] == "lead1" and r["block"]["listed"] is False
+    assert sum(getattr(w.category, "code", "") == "W107" for w in caught) == 2
+    notes = r["block"]["segment_notes"]
+    assert notes.startswith("not in blocks.csv") and notes.count("stim contact read from its signal: c") == 2
+    names = r["segments"]["stim3"]["cleaned"]["dbs_bipolar"]["not_deartifacted"]["single"].ch_names
+    assert not any("lead1_c3" in n.split("-") for n in names)
+
+
+def test_flat_contact():
+    sizes = {f"lead1_c{k}": v for k, v in zip(range(1, 9), [0.5, 0.01, 0.9, 1.0, 0.3, 0.4, 0.35, 0.2])}
+    assert stage2.flat_contact(sizes, 1)[0] == 2
+    #a dead or saturated contact that reads flat beside the stim contact: two flat ones, refused, do-not-use or not
+    assert stage2.flat_contact({**sizes, "lead1_c8": 0.0}, 1, leave_out={"lead1_c8"})[0] is None
+    assert stage2.flat_contact({**sizes, "lead1_c8": 0.0}, 1)[0] is None
+    #a do-not-use contact doesn't set the loudest: c1 is 3% of c8 but 6% of the loudest usable contact
+    odd = {f"lead1_c{k}": v for k, v in zip(range(1, 9), [0.06, 0.35, 0.4, 0.5, 0.6, 0.7, 1.0, 2.0])}
+    assert stage2.flat_contact(odd, 1)[0] == 1
+    assert stage2.flat_contact(odd, 1, leave_out={"lead1_c8"})[0] is None
+    #a size that isn't a number: refused, whatever the order
+    assert stage2.flat_contact({**sizes, "lead1_c7": float("nan")}, 1)[0] is None
+    #nothing flat, or two near-flat contacts: refused
+    assert stage2.flat_contact({**sizes, "lead1_c2": 0.2}, 1)[0] is None
+    assert stage2.flat_contact({**sizes, "lead1_c8": 0.02}, 1)[0] is None
+    assert stage2.flat_contact({k: 0.0 for k in sizes}, 1)[0] is None
+    #another lead's contacts don't count
+    assert stage2.flat_contact({**sizes, "lead2_c1": 0.0}, 1)[0] == 2
+
+
+def test_stim_plan_reads_a_blank_and_the_targets():
+    targets = {1: "STN", 2: "GPi"}
+    assert stage2.stim_plan("Gpi", {"stim_contacts": "", "leads_in_place": "2"}, 3, targets) == (2, [None] * 3)
+    assert stage2.stim_plan("STN", {"stim_contacts": "", "leads_in_place": "2"}, 1, targets) == (1, [None])
+    assert stage2.stim_plan("GPi_DBS2", {"stim_contacts": "", "leads_in_place": "2"}, 1, targets) == (2, [None])
+    with pytest.raises(errors.StimContactsNotHandled, match="doesn't say"):
+        stage2.stim_plan("lfps", {"stim_contacts": "", "leads_in_place": "2"}, 1, targets)
+    #one lead in: lead 1, whatever target the name holds; a name that says lead 2 is refused
+    assert stage2.stim_plan("GPi", {"stim_contacts": "", "leads_in_place": "1"}, 1, targets) == (1, [None])
+    with pytest.raises(errors.StimContactsNotHandled, match="one lead is in"):
+        stage2.stim_plan("dbs2", {"stim_contacts": "", "leads_in_place": "1"}, 1, targets)
+
+
+def test_artifact_sizes_never_read_sham_pulses():
+    #0 uA singles make no artifact: with no stimulated single, the run's other stimulated pulses are read
+    data = np.zeros((2, 2000))
+    data[0, 100:103] = 1.0 #at the sham singles
+    data[1, 1000:1003] = 1.0 #at the pairs
+    sizes = stage2.artifact_sizes(data, ["lead1_c1", "lead1_c2"], [100, 1000], ["single_zero", "pp3"], 20000.0)
+    assert sizes["lead1_c2"] == 1.0 and sizes["lead1_c1"] == 0.0

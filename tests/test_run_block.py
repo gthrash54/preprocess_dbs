@@ -576,3 +576,61 @@ def test_her_first_cut_must_end_at_a_pause(made_up, tmp_path, monkeypatch):
     _use_table(monkeypatch, _hand_fixes(tmp_path / "hand_fixes.csv", "cut_rows", rows=f"first 2 of {n}"))
     result = run_block(path, _cases(tmp_path / "cases"))
     assert (result["status"], result["code"]) == ("refused", "E120") and "pause over 3 s" in result["reason"]
+
+
+
+def test_a_switching_headstage_block_runs_from_its_store(tmp_path):
+    #uh3002 and uh3003: lead 1 on dbs1 and the strips on a shorter ecog stream, runs 0.5 s apart, the contacts logged
+    #in ChnA and none in the block table
+    path = tmp_path / "switching.h5"
+    make_block(path, switching=True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = run_block(path, _cases(tmp_path / "cases", stim_contacts=""))
+    assert (result["status"], result["code"]) == ("done", None)
+    assert set(result["segments"]) == {"stim2", "stim3", "stim4"}
+    assert "W106" in {getattr(w.category, "code", "") for w in caught}
+    #the strips on their own stream are read with the lead
+    assert result["segments"]["stim2"]["cleaned"]["ecog_bipolar"]["deartifacted"]
+    stim3 = set(result["measures"].loc[result["measures"]["stim_contact"] == "stim3", "channel"])
+    assert stim3 == set(PAIRS) - {"lead1_c3-lead1_c2", "lead1_c4-lead1_c3"}
+
+
+def test_a_switching_block_is_split_by_its_store_and_listed_contacts_must_match_it(tmp_path):
+    #the store splits the block whenever it is there: a listed 2-3-4 agrees with it (no W106), a listed 2 alone would
+    #have taken all three runs as stim2 (no pause over 3 s to split them) and is refused
+    from preprocess_dbs.check import check_block
+    path = tmp_path / "switching.h5"
+    make_block(path, switching=True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = check_block(path, _cases(tmp_path / "cases", stim_contacts="2-3-4"))
+    assert result["status"] == "ready" and "W106" not in {getattr(w.category, "code", "") for w in caught}
+    result = check_block(path, _cases(tmp_path / "cases2", stim_contacts="2"))
+    assert (result["status"], result["code"]) == ("refused", "E110") and "lists 2" in result["reason"]
+
+
+def test_a_store_that_doesnt_line_up_is_refused(tmp_path):
+    #one onset short: E110, not a silent fall back to the pauses or a crash
+    import h5py
+    from preprocess_dbs.check import check_block
+    path = tmp_path / "switching.h5"
+    make_block(path, switching=True)
+    with h5py.File(path, "r+") as f:
+        onset = f["epocs/ChnA/onset"][:]
+        del f["epocs/ChnA/onset"]
+        f["epocs/ChnA/onset"] = onset[:-1]
+    result = check_block(path, _cases(tmp_path / "cases", stim_contacts=""))
+    assert (result["status"], result["code"]) == ("refused", "E110") and "line up" in result["reason"]
+
+
+def test_the_rerun_fingerprint_reads_the_logged_contacts(tmp_path):
+    #every table but the signal streams enters it: a changed ChnA store reruns the block
+    import h5py
+    from preprocess_dbs.run import input_fingerprint
+    path = tmp_path / "switching.h5"
+    make_block(path, switching=True)
+    before = input_fingerprint(path)
+    with h5py.File(path, "r+") as f:
+        f["epocs/ChnA/data"][0] = 4
+    assert input_fingerprint(path) != before

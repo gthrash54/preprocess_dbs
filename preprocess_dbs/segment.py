@@ -89,6 +89,68 @@ def split_by_stim_contact(times, gap_s = 3.0, contacts = (2, 3, 4)):
     return out
 
 
+def split_by_store(times, store, contacts=None):
+    """
+    Splits a block's pulses by the stim contact the recording logged with each pulse: the switching headstage of
+    uh3002 and uh3003 logs it in the ChnA store, one value per pulse, and switches contacts without a cable pause
+    Input:
+    times: pulse onsets in s (from stim_times), in table order
+    store: the contact logged with each pulse, the same length and order as times (2, 2, ..., 3, ..., 4, ...)
+    contacts: the contacts the block table lists, in order, or None when it lists none. When given, the store's runs
+        must be those contacts in that order
+    Returns: as split_by_stim_contact, {"stim2": (t1, t2, idx), ...}: one entry per run of one logged contact, named
+        f"stim{contact}" in the order stimulated. t1 = first pulse - 2 ms, t2 = last pulse + 50 ms (her windows), but
+        never at or past the next run's first pulse (0.1 ms before it)
+    Raises ValueError when the store and times differ in length, a logged value isn't a contact number 1 to 8, a
+        contact comes back after another (two runs of it), a run has fewer than 2 pulses, two runs are 2 ms apart
+        or less, or the runs aren't the listed contacts
+    Same as Sarah's code for her switching-headstage blocks (preprocess.m:246-251: find(diff(ChnA.data)==1), then her
+    usual windows), except: hers names the runs stim2, stim3, stim4 by position and splits only where the value goes
+    up by one; here each run is named by its own logged contact, and a contact logged in two runs is refused
+    """
+    times = np.asarray(times, dtype=float)
+    store = np.asarray(store)
+    if len(store) != len(times):
+        raise ValueError(f"{len(store)} logged contacts for {len(times)} pulses: the store doesn't line up with the "
+                         "pulse table")
+    if len(times) < 2:
+        raise ValueError(f"{len(times)} pulse(s): too few to split by stim contact")
+    if not np.all(np.isfinite(store.astype(float))) or not np.all(np.isin(store, np.arange(1, 9))):
+        raise ValueError(f"logged contacts {sorted(set(store.tolist()))} aren't all contact numbers 1 to 8")
+    store = store.astype(int)
+    #where the logged contact changes: each run is one contact
+    changes = np.flatnonzero(np.diff(store) != 0) + 1
+    bounds = [0] + changes.tolist() + [len(times)]
+    order = [int(store[b]) for b in bounds[:-1]]
+    if len(set(order)) != len(order):
+        raise ValueError(f"the logged contact goes {' to '.join(map(str, order))}: a contact comes back after another, "
+                         "so its pulses aren't one run")
+    if contacts is not None and tuple(int(c) for c in contacts) != tuple(order):
+        raise ValueError(f"the store logs contacts {'-'.join(map(str, order))} and the block table lists "
+                         f"{'-'.join(str(c) for c in contacts)}")
+    rows = np.arange(len(times))
+    groups = {f"stim{c}": rows[bounds[k]:bounds[k + 1]] for k, c in enumerate(order)}
+    sizes = {name: len(idx) for name, idx in groups.items()}
+    if min(sizes.values()) < 2:
+        raise ValueError(f"runs of {sizes} pulses: a run of fewer than 2 pulses isn't a stim contact's run")
+    if len(sizes) > 1 and min(sizes.values()) < 0.5 * max(sizes.values()):
+        warnings.warn(f"runs are uneven ({sizes} pulses); check the logged contacts")
+    #a run's window starts 2 ms before its first pulse: the run before must have ended by then
+    for k in range(1, len(order)):
+        gap = times[bounds[k]] - times[bounds[k] - 1]
+        if not gap > 0.002:
+            raise ValueError(f"contacts {order[k - 1]} and {order[k]} switch {gap * 1000:.2f} ms apart: under her 2 ms "
+                             "pre-pulse window, so the runs can't be windowed apart")
+    out = {}
+    for k, (name, idx) in enumerate(groups.items()):
+        t1 = times[idx[0]] - 0.002
+        t2 = times[idx[-1]] + 0.050
+        if k + 1 < len(order): #the next run starts within 50 ms: stop before its first pulse
+            t2 = min(t2, times[bounds[k + 1]] - 0.0001)
+        out[name] = (t1, t2, idx)
+    return out
+
+
 #impedance_times=() defaults to an empty tuple, meaning "no impedance checks"
 def rest_window(times, impedance_times=(), recording=None):
     """

@@ -152,7 +152,9 @@ def input_fingerprint(input_path) -> str:
                 digest.update(json.dumps({k: str(v) for k, v in sorted(obj.attrs.items())}).encode())
                 if isinstance(obj, h5py.Dataset):
                     digest.update(str(obj.shape).encode())
-                    if not name.endswith("/data"): #the signal samples are left out: too big to read here
+                    #the signal samples are left out (too big to read here); every other table, the logged
+                    #contacts of /epocs/ChnA/data too, enters
+                    if not (name.startswith("streams/") and name.endswith("/data")):
                         digest.update(obj[()].tobytes() if obj.dtype.kind != "O" else
                                       "|".join(map(str, obj[()])).encode())
             digest.update(json.dumps({k: str(v) for k, v in sorted(f.attrs.items())}).encode())

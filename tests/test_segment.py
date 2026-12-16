@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 import mne
 from preprocess_dbs.segment import split_by_stim_contact, rest_window, stim_contact, mark_bad_stim_contact, detrend_segment
+from preprocess_dbs.segment import split_by_store
 
 def _pulses(n=5,start=10.0, gaps=(5.0,5.0), spacing = 0.05):
     #fake block of n pulses per contact with long pause for cable move simulation in between pulses. This is to test segment.py
@@ -298,3 +299,52 @@ def test_impedance_check_at_the_span_ends():
     #at the end: start + samples / fs is just past the last sample, outside
     with pytest.warns(errors.RestNotUsable):
         assert rest_window(times, [60.0], recording=(0.0, 60.0)) is None
+
+
+def _switched(sizes=(5, 5, 4), starts=(0.0, 1.0, 2.0)):
+    #pulses 50 ms apart in runs that start 1 s apart, no cable pause between them
+    return np.concatenate([start + np.arange(n) * 0.05 for start, n in zip(starts, sizes)])
+
+
+def test_split_by_store_names_each_run_by_its_logged_contact():
+    times = _switched()
+    seg = split_by_store(times, [2] * 5 + [3] * 5 + [4] * 4)
+    assert list(seg) == ["stim2", "stim3", "stim4"]
+    assert [list(idx) for _, _, idx in seg.values()] == [[0, 1, 2, 3, 4], [5, 6, 7, 8, 9], [10, 11, 12, 13]]
+    t1, t2, _ = seg["stim3"]
+    assert t1 == pytest.approx(1.0 - 0.002) and t2 == pytest.approx(1.2 + 0.05)
+
+
+def test_split_by_store_takes_the_order_logged_and_checks_a_listed_one():
+    times = _switched()
+    store = [4] * 5 + [2] * 5 + [3] * 4
+    assert list(split_by_store(times, store)) == ["stim4", "stim2", "stim3"]
+    assert list(split_by_store(times, store, contacts=(4, 2, 3))) == ["stim4", "stim2", "stim3"]
+    with pytest.raises(ValueError, match="block table lists 2-3-4"):
+        split_by_store(times, store, contacts=(2, 3, 4))
+
+
+def test_split_by_store_stops_a_window_before_the_next_run():
+    times = _switched(sizes=(3, 3), starts=(0.0, 0.13))
+    seg = split_by_store(times, [2, 2, 2, 3, 3, 3])
+    assert seg["stim2"][1] == pytest.approx(0.13 - 0.0001)
+
+
+@pytest.mark.parametrize("store, words", [
+    ([2] * 5 + [3] * 5 + [4] * 3, "doesn't line up"),
+    ([2] * 5 + [3] * 5 + [9] * 4, "contact numbers 1 to 8"),
+    ([2] * 5 + [3] * 5 + [2] * 4, "comes back"),
+    ([2] * 1 + [3] * 9 + [4] * 4, "fewer than 2 pulses"),
+    ([2.9] * 5 + [3] * 5 + [4] * 4, "contact numbers 1 to 8"), #a fractional value isn't cut to a contact
+    ([2] * 5 + [3] * 5 + [8.9] * 4, "contact numbers 1 to 8"),
+])
+def test_split_by_store_refuses_a_store_it_cant_trust(store, words):
+    with pytest.raises(ValueError, match=words):
+        split_by_store(_switched(), store)
+
+
+def test_split_by_store_refuses_runs_too_close_to_window_apart():
+    #a run's window starts 2 ms before its first pulse: 1 ms after the last run's pulse would hold that pulse
+    with pytest.raises(ValueError, match="2 ms"):
+        split_by_store([1.0, 1.06, 1.061, 1.121], [2, 2, 3, 3])
+    assert list(split_by_store([1.0, 1.06, 1.0625, 1.121], [2, 2, 3, 3])) == ["stim2", "stim3"]
