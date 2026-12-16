@@ -292,11 +292,34 @@ def test_a_retake_of_contacts_3_and_4_runs_under_their_names(tmp_path):
     #the stim contact's pairs are gone from its own segment only
     stim3 = set(measures.loc[measures["stim_contact"] == "stim3", "channel"])
     stim4 = set(measures.loc[measures["stim_contact"] == "stim4", "channel"])
-    assert "lead1_c4-lead1_c3" not in stim3 and "lead1_c3-lead1_c2" not in stim3
-    assert "lead1_c3-lead1_c2" in stim4 and "lead1_c4-lead1_c3" not in stim4
-    #the ERNA pairs measured in both runs (the made-up ERNA sits on every lead 1 contact)
-    assert set(PAIRS) - {"lead1_c4-lead1_c3", "lead1_c2-lead1_c4"} <= stim4 | {"lead1_c3-lead1_c2"}
-    assert measures["latencies_1"].notna().any()
+    assert stim3 == set(PAIRS) - {"lead1_c3-lead1_c2", "lead1_c4-lead1_c3"}
+    assert stim4 == set(PAIRS) - {"lead1_c4-lead1_c3", "lead1_c2-lead1_c4"}
+    #the made-up ERNA sits on every lead 1 contact: each segment measures a first latency on every pair it keeps
+    single = measures[measures["condition"] == "single"]
+    assert single.groupby("stim_contact")["latencies_1"].apply(lambda s: s.notna().all()).all()
+
+
+def test_a_retake_of_contact_4_alone_runs_as_one_segment(tmp_path):
+    path = tmp_path / "retake.h5"
+    make_block(path, contacts=(4,))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_block(path, _cases(tmp_path / "cases", stim_contacts="4"))
+    assert (result["status"], result["code"]) == ("done", None)
+    assert set(result["segments"]) == {"stim4"}
+    assert set(result["measures"]["channel"]) == set(PAIRS) - {"lead1_c4-lead1_c3", "lead1_c2-lead1_c4"}
+
+
+@pytest.mark.parametrize("contacts, segments, words", [("2-3", "stim4", "(no stim4)"),
+                                                       ("2-3", "stim2;stim3", "leaving none")])
+def test_her_dropped_segments_must_match_the_listed_contacts(tmp_path, monkeypatch, contacts, segments, words):
+    #her fix names a run the table's contacts don't give, or leaves no run: E120, not a silent no-op
+    _use_table(monkeypatch, _hand_fixes(tmp_path / "hand_fixes.csv", "drop_segments", segments))
+    path = tmp_path / "b.h5"
+    make_block(path, contacts=(2, 3))
+    result = run_block(path, _cases(tmp_path / "cases", stim_contacts=contacts))
+    assert (result["status"], result["code"]) == ("refused", "E120")
+    assert words in result["reason"]
 
 
 def test_a_hand_fix_drops_a_segment_of_a_partial_block(tmp_path, monkeypatch):

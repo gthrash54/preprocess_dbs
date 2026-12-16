@@ -1476,7 +1476,7 @@ def stim_contact_list(text) -> tuple | None:
     Example: stim_contact_list("3-4") gives (3, 4); stim_contact_list(""), stim_contact_list("2-4-3") and
         stim_contact_list("3+ patch-") give None
     """
-    text = (text or "").strip()
+    text = text.strip() if isinstance(text, str) else ""
     if not _STIM_CONTACTS.fullmatch(text):
         return None
     contacts = tuple(int(c) for c in text.split("-"))
@@ -1558,10 +1558,19 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
                         "aren't known")
     #before the window check, and no signal is read for a dropped segment. segment_block has already split the whole
     #block, and block_labels labels every pulse, so a problem in a dropped segment's pulses can still refuse the block
+    #her row names a segment this block's listed contacts don't give, or leaves none: the table and her fix disagree,
+    #so the block waits instead of keeping a run she left out
     if fix is not None and fix["fix"] == "drop_segments":
+        missing = [s for s in fix["segments"] if s not in layout["segments"]]
+        if missing or set(fix["segments"]) >= set(layout["segments"]):
+            raise errors.HandFixNotBuilt(f"{study_id} {block_name}: her fix leaves out {', '.join(fix['segments'])}, "
+                                         f"and the block's listed contacts give {', '.join(layout['segments'])}"
+                                         + (f" (no {', '.join(missing)})" if missing else ", leaving none"),
+                                         next_step="check the block table's stim_contacts against her fix "
+                                         "(tables/hand_fixes.csv)")
         for seg_name in fix["segments"]:
-            if layout["segments"].pop(seg_name, None) is not None:
-                layout["hand_dropped"][seg_name] = f"{fix['note']} ({fix['her_lines']})"
+            layout["segments"].pop(seg_name)
+            layout["hand_dropped"][seg_name] = f"{fix['note']} ({fix['her_lines']})"
     #run_block loads one lfp stream for the leads: it must hold every contact of the leads in place, and every
     #segment's window must lie inside it. A rig with the leads on separate streams (the switching headstage of
     #uh3002 and uh3003) waits for its overrides (unit U8)

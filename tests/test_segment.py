@@ -118,6 +118,20 @@ def test_contacts_must_be_distinct_lead_contacts(contacts):
         split_by_stim_contact(_pulses(), contacts=contacts)
 
 
+@pytest.mark.parametrize("times, contacts", [([1.0, 10.0], (4,)), ([1.0, 10.0, 20.0], (3, 4)),
+                                             ([10.0, 10.05, 20.0], (3, 4))])
+def test_a_run_of_one_pulse_is_refused(times, contacts):
+    #2 pulses 9 s apart: the first is a lone first pulse, which would leave a 1-pulse run; or a run of one pulse
+    with pytest.raises(ValueError, match="fewer than 2 pulses"):
+        split_by_stim_contact(times, contacts=contacts)
+
+
+def test_a_lone_first_pulse_with_one_listed_contact():
+    times = np.concatenate([[1.0], 10.0 + np.arange(5) * 0.05])
+    seg = split_by_stim_contact(times, contacts=(4,))
+    assert list(seg) == ["stim4"] and list(seg["stim4"][2]) == [1, 2, 3, 4, 5]
+
+
 def test_one_pulse_cant_be_split():
     with pytest.raises(ValueError, match="too few"):
         split_by_stim_contact([10.0], contacts=(4,))

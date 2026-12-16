@@ -18,8 +18,8 @@ def split_by_stim_contact(times, gap_s = 3.0, contacts = (2, 3, 4)):
     {"stim2": (t1, t2, idx), "stim3": ..., "stim4": ...}, one entry per contact, named f"stim{contact}" in the
         contacts' order. stimN = the contact the cable was on; t1, t2 = the segment's data window in s; idx = that
         contact's pulse rows
-    Raises ValueError when the block's pauses don't give one run per listed contact, or contacts isn't a list of
-        distinct contact numbers 1 to 8
+    Raises ValueError when the block's pauses don't give one run per listed contact, a run has fewer than 2 pulses,
+        or contacts isn't a list of distinct contact numbers 1 to 8
     Difference from Sarah's code: hers always calls the runs stim2, stim3 and stim4, and treats a block with other
     contacts by hand by its folder position (preprocess.m:255-357: "Only stim4", "Only stim 3 & 4" ...). Here the block
     table's contacts name the runs, and their count must match the pauses. A retake listed 1-2-3-4 (four runs) would
@@ -75,6 +75,9 @@ def split_by_stim_contact(times, gap_s = 3.0, contacts = (2, 3, 4)):
     if len(sizes) > 1 and min(sizes.values()) < 0.5 * max(sizes.values()):
         warnings.warn(f"runs are uneven ({sizes} pulses); a cable move may have been missed or a pause inside a run "
                       f"taken for one, check the split")
+    #a run of one pulse isn't a stim contact's run (each has hundreds): two pulses with a long pause between, say
+    if min(sizes.values()) < 2:
+        raise ValueError(f"runs of {sizes} pulses: a run of fewer than 2 pulses isn't a stim contact's run")
     out = {} # an empty dict, filled in the loop
     #"for name, idx in ..." unpacks each (key, value) pair into two variables
     for name, idx in groups.items():
