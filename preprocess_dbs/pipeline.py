@@ -87,8 +87,8 @@ PROFILES = {
     #code is the only reference, and it crashes (spec_stage2_bv.md, "MAT", "REF", "PAR" below are its files). Her
     #labelling runs only on uh3 files (MAT:216): the UG ERP assay, BPP and the other BrainVision cohorts need their own
     #rules. Her methods are named here even where the code isn't written yet; a step refuses a value it can't run.
-    #REQUIRED is left for what her code doesn't settle. Don't fill those from stage 1: its -2 to -1 ms baseline window
-    #has no samples on an axis that starts at -1 ms
+    #The measures are stage 1's (Garrett, 2026-12-15); the z baseline has no pre window, as stage 1's -2 to -1 ms has
+    #no samples on an axis that starts at -1 ms
     "stage2": {
         "stream_types": ("lfp",), #the lead stream only
         "pulse_rows": "confirmed", #UH and UG stage 2 pulses are confirmed by clean_dbs's rule for their sync code
@@ -103,12 +103,12 @@ PROFILES = {
         "artifact": "pair_minus_single", #the pair with isi under 0.4 ms (0.3 ms) minus single, per polarity and amplitude, whole samples, subtracted over 0 to 0.3 ms only
         "blank_template": None, #no stage 1 flattening (her stage 2 zeroes the template before the TTL instead)
         "short_epochs": None, #stage 2 detrends only epochs over 5000 samples, by AIC (PAR:130-172), not stage 1's short-epoch list
-        "measure_window_ms": REQUIRED, #her peak script (from 2.8 ms to the epoch end) crashes; a working measure isn't chosen
+        "measure_window_ms": (3.0, 20.0), #as stage 1 (Garrett, 2026-12-15); her peak script (2.8 ms to the epoch end) crashes
         "measure_branches": ("deartifacted",), #her peak script reads the de-artifacted averages
         "max_peaks": 8, #PROVISIONAL, as stage 1
-        "zscore_pre_ms": REQUIRED,
-        "zscore_post_ms": REQUIRED,
-        "zscore_baseline_condition": REQUIRED,
+        "zscore_pre_ms": (), #no pre window: the epochs start at -1 ms (Garrett, 2026-12-15). PROVISIONAL
+        "zscore_post_ms": 5, #the last 5 ms, as stage 1. PROVISIONAL
+        "zscore_baseline_condition": "single", #the stimulated single pulses, as stage 1 (not single_zero). PROVISIONAL
         "row_keys": ("study_id", "recording", "stim_contact", "polarity", "amplitude", "condition", "channel"),
         "bad_channels": "lab_sheet",
     },
@@ -188,6 +188,10 @@ PROVISIONAL = {
     "stage2": {
         "max_peaks": "Q8: 8 stored, as stage 1. Her stage 2 peak script writes extrema as rows and crashes, so it "
                      "sets no count",
+        "zscore_pre_ms": "Q4: none. Garrett, 2026-12-15: the last 5 ms of the single pulses only, per recording and "
+                         "stim contact, as stage 1's -2 to -1 ms has no samples on an axis that starts at -1 ms",
+        "zscore_post_ms": "Q4: the last 5 ms, as stage 1 (Garrett, 2026-12-15)",
+        "zscore_baseline_condition": "Q4: the stimulated single pulses, as stage 1 (Garrett, 2026-12-15)",
     },
     "cortical": {
         "pulse_rows": f"{_MOTIF_RULE} accepts the unconfirmed markers. Here they must pass the pulse audit first (unit "

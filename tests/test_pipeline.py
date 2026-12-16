@@ -69,7 +69,7 @@ _FIXED = {
                "epoch_end", "average_baseline_ms", "artifact", "short_epochs", "measure_window_ms", "measure_branches",
                "row_keys", "bad_channels"},
     "stage2": {"stream_types", "pulse_rows", "labeller", "stim_site", "lead_layout", "pairs", "t0_ms", "epoch_end",
-               "average_baseline_ms", "artifact", "measure_branches", "row_keys", "bad_channels"},
+               "average_baseline_ms", "artifact", "measure_branches", "row_keys", "bad_channels", "measure_window_ms"},
     "cortical": {"stream_types", "stim_site", "bad_channels"},
     "crosstalk": {"stream_types", "pulse_rows", "labeller", "stim_site", "lead_layout", "pairs", "measure_branches",
                   "bad_channels"},
@@ -110,11 +110,16 @@ def test_a_new_setting_has_to_be_sorted():
 
 
 def test_unchosen_settings_are_the_ones_nobody_has_answered():
-    #what stays REQUIRED as of 2026-12-08: stage 2 beyond her epoch layout and template, and the cortical baseline
-    #questions that need a single pulse it doesn't have
+    #what stays REQUIRED: the cortical and crosstalk baseline questions that need a single pulse they don't have.
+    #Stage 2's measures and baseline were chosen on 2026-12-15
     required = {stage: {n for n, v in profile.items() if v is REQUIRED} for stage, profile in PROFILES.items()}
     assert required["stage1"] == set()
-    assert required["stage2"] == {"measure_window_ms", "zscore_pre_ms", "zscore_post_ms", "zscore_baseline_condition"}
+    assert required["stage2"] == set()
+    #Garrett, 2026-12-15: stage 1's measures, z from the stimulated singles' last 5 ms only
+    chosen = {n: PROFILES["stage2"][n] for n in ("measure_window_ms", "zscore_pre_ms", "zscore_post_ms",
+                                                 "zscore_baseline_condition", "measure_branches", "max_peaks")}
+    assert chosen == {"measure_window_ms": (3.0, 20.0), "zscore_pre_ms": (), "zscore_post_ms": 5,
+                      "zscore_baseline_condition": "single", "measure_branches": ("deartifacted",), "max_peaks": 8}
     assert required["cortical"] == {"short_epochs", "zscore_pre_ms", "zscore_post_ms", "zscore_baseline_condition"}
     #which single pulse (A, B or both) would give a crosstalk baseline isn't chosen
     assert required["crosstalk"] == {"zscore_pre_ms", "zscore_post_ms", "zscore_baseline_condition"}
@@ -123,8 +128,8 @@ def test_unchosen_settings_are_the_ones_nobody_has_answered():
 def test_setting_returns_a_value_and_refuses_an_unchosen_one():
     assert setting("stage1", "blank_template") is True
     assert setting("stage2", "block_split") is None #no split: a value, not a refusal
-    with pytest.raises(errors.SettingNotChosen, match=r"\[E104\].*stage2.*measure_window_ms"):
-        setting("stage2", "measure_window_ms")
+    with pytest.raises(errors.SettingNotChosen, match=r"\[E104\].*crosstalk.*zscore_pre_ms"):
+        setting("crosstalk", "zscore_pre_ms")
     with pytest.raises(errors.UnknownProfile, match=r"\[E103\].*stage3"):
         setting("stage3", "t0_ms")
     with pytest.raises(errors.UnknownProfile, match=r"\[E103\].*t0"):

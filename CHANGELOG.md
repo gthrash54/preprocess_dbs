@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Stage 2 measure settings (G5, 2026-12-15; Garrett: "same as stage 1", z from the last 5 ms):
+- `PROFILES["stage2"]`: measure window 3-20 ms, z baseline from the stimulated single pulses, the last 5 ms only
+  (`zscore_pre_ms` is (): the epochs start at -1 ms). The z settings are marked PROVISIONAL with Q4, as stage 1's.
+  No stage 2 setting is REQUIRED any more; analyze_dbs.stage2 measures the waveforms
+
 The switching headstage of uh3002 and uh3003 (G4, 2026-12-15):
 - A block with a ChnA store, which logs the contact with every pulse, is split by it (`pipeline.stim_store`,
   `segment.split_by_store`), as her code does for these two studies (preprocess.m:246-251). Each run is named by its
