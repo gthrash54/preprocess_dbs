@@ -115,6 +115,11 @@ def test_unchosen_settings_are_the_ones_nobody_has_answered():
     required = {stage: {n for n, v in profile.items() if v is REQUIRED} for stage, profile in PROFILES.items()}
     assert required["stage1"] == set()
     assert required["stage2"] == set()
+    #Garrett, 2026-12-15: stage 1's measures, z from the stimulated singles' last 5 ms only
+    chosen = {n: PROFILES["stage2"][n] for n in ("measure_window_ms", "zscore_pre_ms", "zscore_post_ms",
+                                                 "zscore_baseline_condition", "measure_branches", "max_peaks")}
+    assert chosen == {"measure_window_ms": (3.0, 20.0), "zscore_pre_ms": (), "zscore_post_ms": 5,
+                      "zscore_baseline_condition": "single", "measure_branches": ("deartifacted",), "max_peaks": 8}
     assert required["cortical"] == {"short_epochs", "zscore_pre_ms", "zscore_post_ms", "zscore_baseline_condition"}
     #which single pulse (A, B or both) would give a crosstalk baseline isn't chosen
     assert required["crosstalk"] == {"zscore_pre_ms", "zscore_post_ms", "zscore_baseline_condition"}
