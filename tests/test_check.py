@@ -442,3 +442,22 @@ def test_uh3021_increment1_depth1_is_ready(p1_h5, cases_dir):
         assert segment["saturated"] == [] and segment["gaps"] == []
     assert report["block"]["lead_model"] == "medtronic_directional_8" and report["dropped_streams"] == {}
     assert report["rest"] is not None
+
+
+
+def test_a_stage1_file_with_a_countless_pulse_at_time_zero_is_stage1(tmp_path):
+    #uh3001 and uh3006 log TDT's t = 0 pulse with no count (-1): still a stage 1 increment block, not BrainVision
+    import h5py
+    import numpy as np
+    from preprocess_dbs.check import choose_profile, recording_facts
+    path = tmp_path / "b.h5"
+    make_block(path)
+    with h5py.File(path, "a") as f:
+        s = f["stim"]
+        for key in list(s):
+            old = s[key][:]
+            first = {"time": 0.0, "count": -1, "period_ms": np.nan}.get(key, old[0])
+            del s[key]
+            s.create_dataset(key, data=np.r_[np.array([first], dtype=old.dtype), old])
+    facts = recording_facts(path)
+    assert facts["group_sizes"] is True and choose_profile(facts) == "stage1"

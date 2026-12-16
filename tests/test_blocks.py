@@ -127,12 +127,28 @@ def test_hand_fix_reads_a_given_table(tmp_path):
     ([["s1", "increment1_depth1", "cut_rows", "stim4", "last 2 of 10", "x.m:1", "n"]], "breaks the format"),
     ([["s1", "increment1_depth1", "refuse", "", "first 2 of 10", "x.m:1", "n"]], "breaks the format"),
     ([["s1", "increment1_depth1", "drop_segments", "stim4", "first 2 of 10", "x.m:1", "n"]], "breaks the format"),
+    ([["s1", "increment1_depth1", "drop_segments", "stim4;stim4", "x.m:1", "n"]], "breaks the format"),
 ])
 def test_a_broken_hand_fix_table_raises(tmp_path, rows, words):
     #a broken row anywhere stops every lookup, not just the broken block's
     table = _fix_table(tmp_path / "t.csv", rows)
     with pytest.raises(ValueError, match=words):
         hand_fix("someone_else", "increment1_depth9", path=table)
+
+
+@pytest.mark.parametrize("line", ["s1,increment1_depth1,refuse,,,x.m:35,36,she skips",
+                                  "s1,increment1_depth1,refuse,,,x.m:35"])
+def test_a_hand_fix_row_with_a_field_too_many_or_few_raises(tmp_path, line):
+    table = tmp_path / "t.csv"
+    table.write_text("study_id,block,fix,segments,rows,her_lines,note\n" + line + "\n")
+    with pytest.raises(ValueError, match="fields"):
+        hand_fix("s1", "increment1_depth1", path=table)
+
+
+def test_padded_hand_fix_cells_still_match(tmp_path):
+    table = tmp_path / "t.csv"
+    table.write_text("study_id,block,fix,segments,rows,her_lines,note\nuh3014 , increment1_depth4_v2,refuse,,,x.m:1,n\n")
+    assert hand_fix("uh3014", "increment1_depth4_v2", path=table)["fix"] == "refuse"
 
 
 def test_a_cut_rows_row_reads(tmp_path):

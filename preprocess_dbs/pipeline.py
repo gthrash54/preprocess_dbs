@@ -521,9 +521,10 @@ def segment_block(h5_path, leads_in_place, profile="stage1", contacts=(2, 3, 4),
         (2, 3, 4); a retake that redid some contacts lists those, e.g. (4,) or (3, 4)). Passed to split_by_stim_contact
     cut: None, or her hand cut from blocks.hand_fix's "rows": {"end": "first" or "last", "n", "of"}. The n rows at that
         end of the pulse table, counted after a pulse at exactly t = 0 is taken out (as hers), go before the split and
-        into no segment; the table must have "of" rows then, the length her row numbers are for. A segment that ends
-        where the cut rows start stops 0.1 ms before the first of them (its last pulse's epoch ends there anyway), so
-        the cut pulse is never inside its data window
+        into no segment; the table must have "of" rows then, the length her row numbers are for, and a first cut must
+        end at a pause over 3 s (both of hers do: a short run before the cable move). A segment that borders cut rows
+        stops 10 us before the first of them, or starts 10 us after the last, so no cut pulse is inside its data window
+        and its own last epoch (to 0.1 ms before the next pulse) still fits
     Returns: a dict with
         "streams": {stream name: type} from block_streams, e.g. {"ecos": "lfp", "emgg": "emg"}
         "leads": the leads in place, written the way the rereference functions take them: ["lead1"] or ["lead1", "lead2"]
@@ -642,6 +643,14 @@ def segment_block(h5_path, leads_in_place, profile="stage1", contacts=(2, 3, 4),
         if cut["end"] == "first":
             cut_rows = np.arange(skip, skip + cut["n"])
             first = skip + cut["n"]
+            #her first cuts take off a short run before a cable pause (uh3004, uh3014): one row too few or too many
+            #would leave a stray pulse in, or a real one out, without the split noticing
+            if first < len(times) and not times[first] - times[first - 1] > 3.0:
+                raise errors.HandFixNotBuilt(f"{Path(h5_path).name}: her cut of the first {cut['n']} rows doesn't end "
+                                             f"at a pause over 3 s (the pulses on either side are "
+                                             f"{(times[first] - times[first - 1]) * 1000:.2f} ms apart)",
+                                             next_step="check the cut against this file's pulse table before "
+                                             "running it (tables/hand_fixes.csv)")
         else:
             cut_rows = np.arange(len(times) - cut["n"], len(times))
         kept -= cut["n"]
@@ -667,9 +676,13 @@ def segment_block(h5_path, leads_in_place, profile="stage1", contacts=(2, 3, 4),
         rows = idx + first
         #a cut pulse right after the segment's last one stays out of its window (uh3015 increment1_depth6's first cut
         #pulse comes 49.99 ms after its last kept one, inside the 50 ms tail)
+        #10 us: before the cut pulse's sample, and after the end of the last kept pulse's epoch (0.1 ms before it)
         after = cut_rows[cut_rows > rows[-1]]
         if len(after):
-            t2 = min(t2, times[after[0]] - 0.0001)
+            t2 = min(t2, times[after[0]] - 0.00001)
+        before = cut_rows[cut_rows < rows[0]]
+        if len(before):
+            t1 = max(t1, times[before[-1]] + 0.00001)
         segments[name] = {"name": name, "t1": t1, "t2": t2, "pulses": rows, "stim_lead": stim_lead,
                           "stim_contact": stim_contact(name, stim_lead)}
         #clean_dbs's flags inside the window: reported, the signal is kept. A lead that isn't in place is left out
@@ -826,10 +839,12 @@ def block_labels(h5_path, profile="stage1", drop_rows=(), doubled=False):
     doubled: True for the patients whose stimulator periods were doubled (conditions.is_doubled: uh3001, uh3006). Their
         stimulator logged half the real gap of each pair and burst: a pair logged 0.25 ms apart fires 0.49 ms apart,
         a burst logged at 7.68 ms fires every 15.36 ms. Her code reads those gaps from the pulse times with a table of
-        its own (parse.m:244-320: pp1_2 = 0.392 ms + 0.1, bursthf_2 = 15.360). Here the logged period of every row of
-        a pair or burst (count 2 or more) is doubled before labelling, so the groups check out against the times and
-        are named by the gap delivered ("paired_0.50_1", "paired_30.76_1"); singles keep theirs. Without it every pair
-        and burst of these patients is left unlabeled and only their singles are averaged
+        its own (parse.m:244-320: pp1_2 = 0.392 ms + 0.1, bursthf_2 = 15.360). Here every row's logged period is
+        doubled before labelling, so the groups check out against the times and are named by the gap delivered
+        ("paired_0.50_1", "paired_30.76_1"). Without it every pair and burst of these patients is left unlabeled and
+        only their singles are averaged. On the 19 uh3001 and uh3006 increment blocks, doubling the singles' periods
+        too changes no label (every pulse is labeled), and it lets a single be checked against the gap it fires at
+    A pulse at exactly t = 0 is left out ("" label), as segment_block leaves it out of every segment
     Returns: (times, labels): the stim table's time column in s and one label per row ("single", "paired_0.45_1",
         "burst_3", ... or "" for a pulse it can't name or a dropped row). Every row, confirmed or not, so the rows line up with
         segment_block's segment["pulses"]
@@ -850,9 +865,13 @@ def block_labels(h5_path, profile="stage1", drop_rows=(), doubled=False):
         times, counts, periods = s["time"][:], s["count"][:], s["period_ms"][:]
         voices = s["voice"][:] if "voice" in s else None
     if doubled:
-        periods = np.where(counts >= 2, periods * 2, periods)
+        periods = periods * 2
     keep = np.ones(len(times), dtype=bool)
     keep[np.asarray(drop_rows, dtype=int)] = False
+    #TDT's pulse at exactly t = 0 isn't real: Sarah removes it (preprocess.m:216-221), and segment_block puts it in no
+    #segment. Out before labelling too, so it can't border a real pulse
+    if len(times) and times[0] == 0:
+        keep[0] = False
     kept = classify_pulses(counts[keep], periods[keep], times[keep], voices=None if voices is None else voices[keep])
     labels = [""] * len(times)
     for row, label in zip(np.flatnonzero(keep), kept):

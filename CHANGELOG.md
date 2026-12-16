@@ -9,7 +9,8 @@ Her hand cuts, the older pulse tables and uh3006 (G2, 2026-12-15):
   increment1_depth6 (last 16: one burst-with-probes train with 6 of its 10 probes) and uh3001 increment2_depth6 (her
   end at pulse 2601: a 47-pulse run after a 7.7 s pause). Rows count after a pulse at t = 0 is taken out, as hers,
   and a cut runs only on a table of the length her rows are for (E120 otherwise). The cut rows are in no segment and
-  get no label (`block_labels(drop_rows=)`); a segment ending where cut rows start stops 0.1 ms before the first.
+  get no label (`block_labels(drop_rows=)`); a segment bordering cut rows stops 10 us short of them, so no cut pulse
+  is in its window and its last epoch still fits. A first cut must end at a pause over 3 s, as both of hers do.
   The block reports W105 (`HandCutApplied`) with her note
 - A count of -1 on TDT's pulse at exactly t = 0 no longer makes a stage 1 file look like BrainVision
   (`group_sizes_logged`): the uh3001 and uh3006 files have no CntA row for that pulse, which Sarah drops, and their
@@ -21,8 +22,8 @@ Her hand cuts, the older pulse tables and uh3006 (G2, 2026-12-15):
 - uh3001 and uh3006 get their pairs and bursts labeled. Their stimulator logs half the gap it fires (a pair logged
   0.25 ms apart fires 0.49 ms apart), so no pair or burst checked out against the pulse times and only singles were
   averaged; the de-artifacted branch failed for want of a refractory pair (E501). `block_labels(doubled=)` doubles
-  the logged period of every count-2-or-more row first for `conditions.is_doubled` studies, as her separate pair
-  table for them does (parse.m:244-320). Pairs are named by the gap fired (`paired_0.50`, `paired_30.76`)
+  every row's logged period first for `conditions.is_doubled` studies, as her separate pair table for them does
+  (parse.m:244-320); on their 19 blocks every pulse is then labeled. The t = 0 pulse is left out of the labelling. Pairs are named by the gap fired (`paired_0.50`, `paired_30.76`)
 - Checked on the cleaned copies: 14 of the 15 blocks refused E111 or E120 now lay out (`erna check`); uh3014
   increment1_depth1_v2 stays refused (she skips it)
 

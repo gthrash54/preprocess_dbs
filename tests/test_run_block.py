@@ -271,10 +271,12 @@ def test_her_cut_of_the_last_rows_leaves_them_out(made_up, tmp_path, monkeypatch
         warnings.simplefilter("always")
         result = run_block(path, cases)
     assert (result["status"], result["code"]) == ("done", None)
-    assert any(getattr(w.category, "code", "") == "W105" and "last 5 of" in str(w.message) for w in caught)
+    assert any(getattr(w.category, "code", "") == "W105" and "a made-up note" in str(w.message) for w in caught)
     stim4 = pipeline_segment(path, cases, "stim4")
     assert list(stim4["pulses"]) == list(whole["pulses"][:-5]) and stim4["pulses"][-1] == n - 6
-    assert stim4["t2"] < whole["t2"]
+    with h5py.File(path, "r") as f:
+        last_kept, first_cut = f["stim/time"][n - 6], f["stim/time"][n - 5]
+    assert stim4["t2"] == pytest.approx(min(last_kept + 0.05, first_cut - 0.00001)) and stim4["t2"] < first_cut
     report = check_block(path, cases)
     assert report["segments"]["stim4"]["pulses"] == len(whole["pulses"]) - 5
 
@@ -496,6 +498,10 @@ def test_block_labels_leave_dropped_rows_out(made_up):
     _, cut = block_labels(path, drop_rows=[0, 1, 2])
     assert cut[:3] == ["", "", ""] and len(cut) == len(whole)
     assert cut[40:] == whole[40:]
+    #the second pulse of a pair dropped: the first has no partner left, so it isn't labeled a pair
+    first = next(i for i, x in enumerate(whole) if x.startswith("paired_") and x.endswith("_1"))
+    _, cut = block_labels(path, drop_rows=[first + 1])
+    assert cut[first] == "" and cut[first + 1] == ""
 
 
 def test_doubled_patients_pairs_and_bursts_are_checked_at_twice_the_logged_period(tmp_path):
@@ -504,8 +510,9 @@ def test_doubled_patients_pairs_and_bursts_are_checked_at_twice_the_logged_perio
     import h5py
     from preprocess_dbs.pipeline import block_labels
     path = tmp_path / "b.h5"
-    times = np.array([10.0, 10.0005, 10.1, 10.2, 10.20768 * 1, 10.3])
-    times[4] = 10.2 + 0.01536 #a 2-pulse train logged at 7.68 ms, fired 15.36 ms apart
+    #a pair, a single, a 2-pulse train logged at 7.68 ms and fired 15.36 ms apart, a single; nothing sits twice a
+    #single's logged 49.99 ms from it
+    times = np.array([10.0, 10.0005, 10.25, 10.5, 10.5 + 0.01536, 10.75])
     with h5py.File(path, "w") as f:
         s = f.create_group("stim")
         s.create_dataset("time", data=times)
@@ -517,3 +524,55 @@ def test_doubled_patients_pairs_and_bursts_are_checked_at_twice_the_logged_perio
         _, doubled = block_labels(path, doubled=True)
     assert as_logged[:2] == ["", ""] and as_logged[3:5] == ["", ""]
     assert doubled == ["paired_0.50_1", "paired_0.50_2", "single", "paired_15.36_1", "paired_15.36_2", "single"]
+
+
+
+def test_doubled_bursts_and_a_bad_count_inside_one(tmp_path):
+    #a burst logged at 7.68 ms fires every 15.36 ms. Doubled, it is a burst; a row inside it with count 1 isn't a
+    #single (its neighbours sit one doubled period away), as in an undoubled block
+    import h5py
+    from preprocess_dbs.pipeline import block_labels
+    times = 10.0 + np.arange(10) * 0.01536
+    for name, counts, expected in (("good", [10] * 10, [f"burst_{k}" for k in range(1, 11)]),
+                                   ("bad", [10] * 4 + [1] + [10] * 5, [""] * 10)):
+        path = tmp_path / f"{name}.h5"
+        with h5py.File(path, "w") as f: #the t = 0 pulse, the burst, a single well after it
+            s = f.create_group("stim")
+            s.create_dataset("time", data=np.r_[0.0, times, 12.0])
+            s.create_dataset("count", data=np.r_[-1, counts, 1])
+            s.create_dataset("period_ms", data=np.r_[np.nan, [7.68] * 10, 49.99])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            _, labels = block_labels(path, doubled=True)
+        assert labels == [""] + expected + ["single"] #the t = 0 pulse is left out
+
+
+def test_run_and_check_label_a_doubled_study_doubled(made_up, tmp_path, monkeypatch):
+    #uh3001 and uh3006 (conditions.is_doubled): run_block and check_block both ask block_labels for doubled periods
+    from preprocess_dbs import check, conditions, pipeline
+    path, _ = made_up
+    asked, real = [], pipeline.block_labels
+
+    def spy(*args, **kwargs):
+        asked.append(kwargs.get("doubled"))
+        return real(*args, **{**kwargs, "doubled": False}) #the made-up block isn't doubled
+    monkeypatch.setattr(conditions, "is_doubled", lambda study_id: True)
+    monkeypatch.setattr(pipeline, "block_labels", spy)
+    monkeypatch.setattr(check, "block_labels", spy)
+    cases = _cases(tmp_path / "cases")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        check.check_block(path, cases)
+        run_block(path, cases)
+    assert asked == [True, True]
+
+
+def test_her_first_cut_must_end_at_a_pause(made_up, tmp_path, monkeypatch):
+    #one row off would leave a stray pulse in or a real one out: a first cut that doesn't end at a pause is refused
+    import h5py
+    path, _ = made_up
+    with h5py.File(path, "r") as f:
+        n = len(f["stim/time"])
+    _use_table(monkeypatch, _hand_fixes(tmp_path / "hand_fixes.csv", "cut_rows", rows=f"first 2 of {n}"))
+    result = run_block(path, _cases(tmp_path / "cases"))
+    assert (result["status"], result["code"]) == ("refused", "E120") and "pause over 3 s" in result["reason"]

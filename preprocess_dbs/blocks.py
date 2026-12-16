@@ -112,6 +112,11 @@ def hand_fix(study_id: str, block: str, path=HAND_FIXES) -> dict | None:
         rows = list(reader)
     seen, found = set(), None
     for row in rows:
+        #a row with a field too many (an unquoted comma) or too few breaks the format
+        if None in row or any(v is None for v in row.values()):
+            raise ValueError(f"{path}: a row has {len(row) - (None in row) + len(row.get(None) or [])} fields, not "
+                             f"{len(_FIX_COLUMNS)} (an unquoted comma?): {row}")
+        row = {k: v.strip() for k, v in row.items()}
         key = (row["study_id"], row["block"])
         if key in seen:
             raise ValueError(f"{path} lists {key[0]} {key[1]} twice")
@@ -121,7 +126,8 @@ def hand_fix(study_id: str, block: str, path=HAND_FIXES) -> dict | None:
         if row["fix"] == "refuse":
             ok = not segments and not row["rows"].strip()
         elif row["fix"] == "drop_segments":
-            ok = bool(segments) and set(segments) <= _SEGMENTS and not row["rows"].strip()
+            ok = (bool(segments) and set(segments) <= _SEGMENTS and len(set(segments)) == len(segments)
+                  and not row["rows"].strip())
         elif row["fix"] == "cut_rows":
             ok = not segments and cut is not None and int(cut.group(2)) < int(cut.group(3))
         else:

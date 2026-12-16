@@ -437,7 +437,7 @@ def test_her_last_cut_keeps_its_first_pulse_out_of_the_window(tmp_path):
     block = segment_block(_fake_block(tmp_path / "b.h5", times=times), 1, cut={"end": "last", "n": 2, "of": 17})
     assert list(block["segments"]["stim4"]["pulses"]) == [10, 11, 12, 13, 14]
     assert list(block["cut_rows"]) == [15, 16]
-    assert block["segments"]["stim4"]["t2"] == pytest.approx(last + 0.04999 - 0.0001)
+    assert block["segments"]["stim4"]["t2"] == pytest.approx(last + 0.04999 - 0.00001)
     assert block["segments"]["stim3"]["t2"] == pytest.approx(_three_runs()[9] + 0.05)
 
 
