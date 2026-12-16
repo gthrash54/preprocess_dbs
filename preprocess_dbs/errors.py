@@ -153,9 +153,11 @@ class CaseNotSettled(ErnaError):
 
 
 class StimContactsNotHandled(ErnaError):
-    """The block table's stim contacts aren't 2-3-4, the only order segment_block can split (pipeline.run_block)."""
+    """The block table's stim contacts don't name the contacts in rising order (blank, text, "2-4-3"), so segment_block
+    can't name the block's runs (pipeline.run_block). Stage 2: contacts that aren't one digit per run."""
     code = "E108"
-    next_step = "wait for the stim-contact overrides (units U7 and U8), or check the block table's stim_contacts"
+    next_step = ("fill the block's stim_contacts in blocks.csv (contact digits in the order stimulated, e.g. 2-3-4 or "
+                 "3-4); a switching-headstage block (uh3002, uh3003) waits for its ChnA split")
 
 
 class NotAnIncrementRun(ErnaError):

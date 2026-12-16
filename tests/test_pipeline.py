@@ -466,7 +466,7 @@ def test_segment_block_refuses_an_unknown_profile(tmp_path):
 
 def test_block_with_no_pulses_raises(tmp_path):
     path = _fake_block(tmp_path / "b.h5", times=[])
-    with pytest.raises(ValueError, match="cable moves"):
+    with pytest.raises(ValueError, match=r"0 pulse\(s\): too few to split"):
         segment_block(path, 1)
 
 

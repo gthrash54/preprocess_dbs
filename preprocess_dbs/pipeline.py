@@ -482,7 +482,7 @@ def drop_absent_lead(raw, absent_channels):
     return raw.copy().drop_channels(present)
 
 
-def segment_block(h5_path, leads_in_place, profile="stage1"):
+def segment_block(h5_path, leads_in_place, profile="stage1", contacts=(2, 3, 4)):
     """
     Lays out one stage 1 increment block before any signal is loaded: which streams to read, which lead is stimulated,
     the three stim-contact segments, the rest window, and the channels to leave out. Sarah's preprocess.m up to where
@@ -490,9 +490,9 @@ def segment_block(h5_path, leads_in_place, profile="stage1"):
     segments, 364-390 rest).
     It refuses a profile with no cable moves and a pulse table without a group size per pulse (BrainVision), but
     otherwise trusts the caller on what kind of block this is. It assumes the cable went to contact 2, then 3, then 4 of
-    the stimulated lead, and it can't tell when that isn't so: any TDT block with two pauses over 3 s (not counting one
-    right after the first pulse) comes back as stim2, stim3, stim4. Pass only increment blocks whose stim contacts in the
-    block table are 2-3-4, until the overrides for the other blocks are written.
+    the stimulated lead in the order contacts gives (2, then 3, then 4 by default), and it can't tell when that isn't
+    so: any TDT block with one pause over 3 s fewer than it has contacts (not counting one right after the first pulse)
+    comes back as one segment per contact. run_block passes the block table's stim_contacts.
     A pulse logged at exactly t = 0 is taken out before the split, as she does (preprocess.m:216-221): TDT sometimes
     logs one there that isn't real.
     Input:
@@ -502,6 +502,8 @@ def segment_block(h5_path, leads_in_place, profile="stage1"):
         doesn't need clean_dbs
     profile: the PROFILES entry this block runs under (default "stage1"). Its block_split must be "cable_moves", and
         its pulse_rows says which rows of the stim table count ("all" for stage 1, as she uses every pulse)
+    contacts: the stimulated contacts in the order they were stimulated, from the block table's stim_contacts (default
+        (2, 3, 4); a retake that redid some contacts lists those, e.g. (4,) or (3, 4)). Passed to split_by_stim_contact
     Returns: a dict with
         "streams": {stream name: type} from block_streams, e.g. {"ecos": "lfp", "emgg": "emg"}
         "leads": the leads in place, written the way the rereference functions take them: ["lead1"] or ["lead1", "lead2"]
@@ -509,8 +511,9 @@ def segment_block(h5_path, leads_in_place, profile="stage1"):
             table wants it as text: f"lead{stim_lead}" gives the "lead1" or "lead2" that erna.select_erna_signals reads
         "absent_channels": the channel names of a lead that isn't in the brain yet: lead2_c1 to lead2_c8 with one lead
             in place, an empty list with two. Give them to drop_absent_lead once the signal is loaded
-        "segments": {"stim2": {...}, "stim3": {...}, "stim4": {...}}, one dict per stim contact, with
-            "name": "stim2", "stim3" or "stim4"
+        "segments": {"stim2": {...}, "stim3": {...}, "stim4": {...}}, one dict per stim contact (one per entry of
+            contacts, named f"stim{contact}"), with
+            "name": "stim2", "stim3" or "stim4" (or "stim1" ... for other contacts)
             "t1", "t2": the segment's data window in s (first pulse - 2 ms to last pulse + 50 ms)
             "pulses": that contact's rows in the file's stim table (/stim), counted from 0. The same rows pick its
                 pulses out of the table's time, count, period_ms and voice columns, and out of the labels
@@ -544,9 +547,11 @@ def segment_block(h5_path, leads_in_place, profile="stage1"):
         - every pulse stays in its segment. Her code stops at row 2601 of the pulse table (preprocess.m:395-396), so
           the pulses after it, all in stim4, drop out of hers (459 of uh3021 increment1 depth1's 3060), though her
           data window still runs to the last pulse
-        - more than 2 pauses is an error here (E110 through run_block); she uses the first 2 and calls the rest
-          stim4 (preprocess.m:361). Runs of very different size give a warning (split_by_stim_contact). Hers says
-          nothing
+        - more pauses than contacts - 1 is an error here (E110 through run_block); she uses the first 2 and calls the
+          rest stim4 (preprocess.m:361).
+        - the block table's contacts name the segments; hers are always stim2, stim3 and stim4, with blocks that
+          stimulated other contacts handled by hand (preprocess.m:255-357; see split_by_stim_contact)
+        - runs of very different size give a warning (split_by_stim_contact). Hers says nothing
         - rest is skipped, with a warning, when an impedance check is logged outside the recording. Hers has no check
     Not done here: her skip of a block with fewer than 4 lead contacts left (preprocess.m:195-201; run_block's front
     does it, E303), the switching
@@ -602,7 +607,7 @@ def segment_block(h5_path, leads_in_place, profile="stage1"):
     #TDT sometimes logs a pulse at exactly t = 0 that isn't real. Sarah removes it before she looks for pauses
     #(preprocess.m:216-221). skip is 1 when there is one, otherwise 0, and times[skip:] is the table without it
     skip = 1 if len(times) > 0 and times[0] == 0 else 0
-    runs = split_by_stim_contact(times[skip:])
+    runs = split_by_stim_contact(times[skip:], contacts=contacts)
 
     #3 which streams the next steps load (the lfp one holds the leads and the ECoG strips), and the ones left out
     streams = block_streams(h5_path)
@@ -1458,6 +1463,26 @@ def check_streams(h5_path, profile: str) -> dict:
     return streams
 
 
+_STIM_CONTACTS = re.compile(r"[1-8](-[1-8])*")
+
+
+def stim_contact_list(text) -> tuple | None:
+    """
+    The block table's stim_contacts as contact numbers in the order they were stimulated, or None when it can't say.
+    Input: the stim_contacts text, e.g. "2-3-4", "4", "3-4", "1-2-3-4"
+    Returns: a tuple of ints, e.g. (2, 3, 4), or None for a blank, anything that isn't single contact digits 1 to 8
+        joined by "-", or contacts not in rising order. The lab stimulates up the lead (2, then 3, then 4), and the
+        table gives no other order, so "2-4-3" is taken for a typo rather than an order to trust
+    Example: stim_contact_list("3-4") gives (3, 4); stim_contact_list(""), stim_contact_list("2-4-3") and
+        stim_contact_list("3+ patch-") give None
+    """
+    text = text.strip() if isinstance(text, str) else ""
+    if not _STIM_CONTACTS.fullmatch(text):
+        return None
+    contacts = tuple(int(c) for c in text.split("-"))
+    return contacts if list(contacts) == sorted(set(contacts)) else None
+
+
 def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
     """
     The checks of a stage 1 increment block that need no signal, shared by check_block and run_block: the file's stage
@@ -1494,7 +1519,8 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
     row, targets = _case_rows(cases_dir, study_id, block_name, stage)
     if row["status"] != "match":
         raise errors.CaseNotSettled(f"{study_id} {block_name}: case-table status {row['status'] or 'blank'!r}")
-    if row["stim_contacts"] != "2-3-4":
+    contacts = stim_contact_list(row["stim_contacts"])
+    if contacts is None:
         raise errors.StimContactsNotHandled(f"{study_id} {block_name}: stim contacts "
                                             f"{row['stim_contacts'] or 'blank'!r} in the block table")
     #her hand-coded choices for this block (blocks.hand_fix): a cut by row number or a skip is refused until her rows
@@ -1513,7 +1539,7 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
                                       f"; the {profile} profile's pairs are for {wanted} leads")
     check_streams(h5_path, profile)
     try:
-        layout = segment_block(h5_path, int(row["leads_in_place"]), profile)
+        layout = segment_block(h5_path, int(row["leads_in_place"]), profile, contacts=contacts)
     except errors.ErnaError:
         raise
     except ValueError as error: #the block's own data: too few cable moves, no pulse table ...
@@ -1532,10 +1558,19 @@ def _stage1_front(h5_path, cases_dir, profile: str, block: dict):
                         "aren't known")
     #before the window check, and no signal is read for a dropped segment. segment_block has already split the whole
     #block, and block_labels labels every pulse, so a problem in a dropped segment's pulses can still refuse the block
+    #her row names a segment this block's listed contacts don't give, or leaves none: the table and her fix disagree,
+    #so the block waits instead of keeping a run she left out
     if fix is not None and fix["fix"] == "drop_segments":
+        missing = [s for s in fix["segments"] if s not in layout["segments"]]
+        if missing or set(fix["segments"]) >= set(layout["segments"]):
+            raise errors.HandFixNotBuilt(f"{study_id} {block_name}: her fix leaves out {', '.join(fix['segments'])}, "
+                                         f"and the block's listed contacts give {', '.join(layout['segments'])}"
+                                         + (f" (no {', '.join(missing)})" if missing else ", leaving none"),
+                                         next_step="check the block table's stim_contacts against her fix "
+                                         "(tables/hand_fixes.csv)")
         for seg_name in fix["segments"]:
-            if layout["segments"].pop(seg_name, None) is not None:
-                layout["hand_dropped"][seg_name] = f"{fix['note']} ({fix['her_lines']})"
+            layout["segments"].pop(seg_name)
+            layout["hand_dropped"][seg_name] = f"{fix['note']} ({fix['her_lines']})"
     #run_block loads one lfp stream for the leads: it must hold every contact of the leads in place, and every
     #segment's window must lie inside it. A rig with the leads on separate streams (the switching headstage of
     #uh3002 and uh3003) waits for its overrides (unit U8)
@@ -1596,7 +1631,7 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
     goes on to the next block. These are refused:
         - a block missing from the case tables, or listed twice, or a study without a target for a lead in place (E106)
         - a block whose case-table status isn't "match" (E107): "sheet_only" and "conflict" rows wait for a rule
-        - stim contacts other than 2-3-4 in the block table (E108), until the overrides are written
+        - stim contacts the block table doesn't give as contact digits in rising order (blank, text, "2-4-3": E108)
         - a block whose events her code cuts by row number, or that her code skips (E120, tables/hand_fixes.csv), until
           her rows are checked on the real block (unit U9). A block whose stim contacts she takes partly from a retake
           (the same table, fix "drop_segments") runs without those segments and comes back partial
@@ -1649,7 +1684,7 @@ def _run_block(h5_path, cases_dir, profile: str = "stage1", crop_ms: float | Non
     belong to the cohort tables. The stimulated lead is segment_block's guess (the newest lead in place), on Walker's
     list
     Not done here: the rest window and its filters, the z-scores and coastline index (they need several blocks), her
-    hand exclusions, the overrides for blocks not stimulated 2-3-4, writing files
+    hand exclusions, the switching-headstage split of uh3002 and uh3003, writing files
     """
     import pandas as pd
     #a caller's mistake, not the block's: an unknown profile raises here instead of becoming a refusal

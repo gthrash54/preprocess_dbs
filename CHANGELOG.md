@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+Blocks of some contacts (G1, 2026-12-15):
+- A stage 1 increment block now runs under the stim contacts the block table lists, in rising order, one run per
+  contact between pauses over 3 s: a retake of contact 4 alone is one segment `stim4`, a retake of 3 and 4 is `stim3`
+  and `stim4`, 1-2-3-4 is four segments. Before, only 2-3-4 ran and the rest were refused (E108)
+- The pauses must give exactly one run per listed contact, or the block is refused (E110); runs are never named by
+  position. E108 is now for stim contacts the table doesn't give as digits in rising order (blank, text, "2-4-3")
+- Her hand fixes that keep stim2 of a block listed 2-3 (the stim3 run comes from a retake) now apply. A fix that
+  names a run the listed contacts don't give, or would leave no run, refuses the block (E120) instead of doing
+  nothing; a run of fewer than 2 pulses refuses it too (E110)
+- Checked on the cleaned copies: 14 of the 17 increment blocks listed with other contacts now lay out (`erna check`),
+  1 is refused by her 4-contact skip (E303), 2 by her block skips (E120); the 15 with blank contacts stay E108
+
 Single pulses on a 50 ms clock (F4, 2026-12-14):
 - `pulses.classify_pulses` now labels a single that has a neighbouring group's pulse one logged period away. That
   pulse doesn't count against the single when it is the edge of a group of the same voice that checks out itself:

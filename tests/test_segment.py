@@ -76,6 +76,67 @@ def test_pause_of_exactly_gap_s_is_not_a_move():
         split_by_stim_contact(_pulses(gaps=(5.0, 3.0)))
 
 
+def test_listed_contacts_name_the_runs():
+    #a retake that redid contacts 3 and 4: 2 runs, 1 move, named from the block table's contacts
+    run = np.arange(5) * 0.05
+    times = np.concatenate([run + 10.0, run + 15.2])
+    seg = split_by_stim_contact(times, contacts=(3, 4))
+    assert list(seg) == ["stim3", "stim4"]
+    assert list(seg["stim3"][2]) == [0, 1, 2, 3, 4] and list(seg["stim4"][2]) == [5, 6, 7, 8, 9]
+    assert seg["stim4"][0] == pytest.approx(15.2 - 0.002) and seg["stim4"][1] == pytest.approx(15.4 + 0.05)
+
+
+def test_one_listed_contact_is_one_run_with_no_move():
+    #a retake of contact 4 alone: no pause, one segment holding every pulse, no uneven warning
+    times = 10.0 + np.arange(5) * 0.05
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        seg = split_by_stim_contact(times, contacts=(4,))
+    assert list(seg) == ["stim4"] and list(seg["stim4"][2]) == [0, 1, 2, 3, 4]
+
+
+def test_four_listed_contacts_take_three_moves():
+    #1-2-3-4: her code would call run 1 stim2 and runs 3 and 4 together stim4; here each run gets its own contact
+    run = np.arange(5) * 0.05
+    times = np.concatenate([run + 10.0, run + 15.2, run + 20.4, run + 25.6])
+    seg = split_by_stim_contact(times, contacts=(1, 2, 3, 4))
+    assert list(seg) == ["stim1", "stim2", "stim3", "stim4"]
+    assert [list(seg[n][2]) for n in seg] == [list(range(k, k + 5)) for k in (0, 5, 10, 15)]
+
+
+@pytest.mark.parametrize("contacts, found", [((4,), "found 2 cable moves"), ((3, 4), "found 2 cable moves"),
+                                             ((1, 2, 3, 4), "found 2 cable moves")])
+def test_pauses_must_match_the_listed_contacts(contacts, found):
+    #3 runs (2 moves) against 1, 2 or 4 listed contacts: refused, never labelled by position
+    with pytest.raises(ValueError, match=found):
+        split_by_stim_contact(_pulses(), contacts=contacts)
+
+
+@pytest.mark.parametrize("contacts", [(), (3, 3), (0, 2), (2, 9)])
+def test_contacts_must_be_distinct_lead_contacts(contacts):
+    with pytest.raises(ValueError, match="distinct contact numbers"):
+        split_by_stim_contact(_pulses(), contacts=contacts)
+
+
+@pytest.mark.parametrize("times, contacts", [([1.0, 10.0], (4,)), ([1.0, 10.0, 20.0], (3, 4)),
+                                             ([10.0, 10.05, 20.0], (3, 4))])
+def test_a_run_of_one_pulse_is_refused(times, contacts):
+    #2 pulses 9 s apart: the first is a lone first pulse, which would leave a 1-pulse run; or a run of one pulse
+    with pytest.raises(ValueError, match="fewer than 2 pulses"):
+        split_by_stim_contact(times, contacts=contacts)
+
+
+def test_a_lone_first_pulse_with_one_listed_contact():
+    times = np.concatenate([[1.0], 10.0 + np.arange(5) * 0.05])
+    seg = split_by_stim_contact(times, contacts=(4,))
+    assert list(seg) == ["stim4"] and list(seg["stim4"][2]) == [1, 2, 3, 4, 5]
+
+
+def test_one_pulse_cant_be_split():
+    with pytest.raises(ValueError, match="too few"):
+        split_by_stim_contact([10.0], contacts=(4,))
+
+
 def test_rest_without_impedance_check():
     #first pulse at 10 s: rest from 1 s to 10 - 0.5 s (preprocess.m:364-390)
     assert rest_window(_pulses()) == pytest.approx((1.0, 9.5))
