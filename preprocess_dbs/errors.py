@@ -246,12 +246,19 @@ class NotCrosstalkProtocol(ErnaError):
 
 
 class HandFixNotBuilt(ErnaError):
-    """Sarah's code cuts this block's events by row number, stops its pulse walk at a row, or skips the block
-    (tables/hand_fixes.csv, fix "refuse"): run unpatched, it could keep pulses, or a block, she left out
-    (pipeline._stage1_front)."""
+    """Sarah's code skips this block (tables/hand_fixes.csv, fix "refuse"), or cuts its events by row numbers made for
+    a pulse table of another length (fix "cut_rows"): run as it is, it would keep pulses, or a block, she left out
+    (pipeline._stage1_front, segment_block)."""
     code = "E120"
-    next_step = ("wait for unit U9: it checks her cut on the real block (her row numbers against this block's pulse "
-                 "table) and copies it. A block she skips stays refused. The reason names her lines")
+    next_step = ("a block she skips stays refused (the reason names her lines and note); for a cut, check her rows "
+                 "against this file's pulse table (tables/hand_fixes.csv)")
+
+
+class HandCutApplied(ErnaWarning):
+    """Sarah's hand cut of this block's pulse table was applied: rows at one end, by her row numbers, go into no
+    segment (tables/hand_fixes.csv, fix "cut_rows"; pipeline.segment_block)."""
+    code = "W105"
+    next_step = "nothing: the cut is hers and was checked against the block's pulse table; the reason names her note"
 
 
 class RestNotUsable(ErnaWarning):

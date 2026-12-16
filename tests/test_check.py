@@ -142,8 +142,8 @@ def _blank_segment(made_up, monkeypatch, segment, keep_last_single=False):
     real = check_module.block_labels
     rows = list(made_up[1]["segments"][segment])
 
-    def changed(path, profile):
-        times, labels = real(path, profile)
+    def changed(path, profile, drop_rows=(), doubled=False):
+        times, labels = real(path, profile, drop_rows, doubled)
         labels = list(labels)
         for row in rows:
             if not keep_last_single or labels[row] == "single":
@@ -172,8 +172,8 @@ def test_a_single_only_at_the_end_is_e502(made_up, tmp_path, monkeypatch):
 def test_a_segment_without_a_single_is_refused(made_up, tmp_path, monkeypatch):
     real = check_module.block_labels
 
-    def no_single_in_stim3(path, profile):
-        times, labels = real(path, profile)
+    def no_single_in_stim3(path, profile, drop_rows=(), doubled=False):
+        times, labels = real(path, profile, drop_rows, doubled)
         labels = list(labels)
         for row in made_up[1]["segments"]["stim3"]:
             if labels[row] == "single":

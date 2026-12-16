@@ -66,8 +66,11 @@ def parse_block_name(name: str) -> dict | None:
 
 
 HAND_FIXES = Path(__file__).parent / "tables" / "hand_fixes.csv"
-_FIX_COLUMNS = ["study_id", "block", "fix", "segments", "her_lines", "note"]
+_FIX_COLUMNS = ["study_id", "block", "fix", "segments", "rows", "her_lines", "note"]
 _SEGMENTS = {"stim2", "stim3", "stim4"}
+#a cut_rows row's rows: which end of the pulse table her code cuts, how many rows, and the table's length (after a
+#pulse at exactly t = 0 is taken out, as hers) that her row numbers are for, e.g. "first 25 of 2626"
+_CUT = re.compile(r"(first|last) ([1-9][0-9]*) of ([1-9][0-9]*)")
 
 
 def hand_fix(study_id: str, block: str, path=HAND_FIXES) -> dict | None:
@@ -82,10 +85,14 @@ def hand_fix(study_id: str, block: str, path=HAND_FIXES) -> dict | None:
     Input:
     study_id, block: as in the block table, e.g. "uh3004", "increment1_depth6"
     path: the table (the package's by default)
-    Returns: None, or {"study_id", "block", "fix", "segments", "her_lines", "note"} with "segments" a list:
-        fix "refuse": her code cuts events by row number, stops its pulse walk at a row (uh3006), or skips the block.
-            run_block refuses it (E120) until her cut is checked against the block's pulse table and copied (unit U9 in
-            PIPELINE.md); a skipped block stays refused. segments is []
+    Returns: None, or {"study_id", "block", "fix", "segments", "rows", "her_lines", "note"} with "segments" a list
+        and "rows" None or {"end": "first" or "last", "n": rows cut, "of": the table's length her rows are for}:
+        fix "refuse": she skips the block. run_block refuses it (E120). segments is [], rows None
+        fix "cut_rows": her code cuts n events off one end of the block's pulse table by row number
+            (preprocess.m:255-357). segment_block cuts the same rows, counted after a pulse at exactly t = 0 is taken
+            out (as hers), and only when the table has the length her rows are for; each cut was checked against the
+            block's pulse table (the cut rows are one short run before or after a pause over 3 s, or an unfinished
+            burst train at the end). segments is []
         fix "drop_segments": she keeps only some of the block's stim contacts (the others come from a retake block, or,
             for uh3004 increment1_depth4, weren't recorded by her note).
             run_block leaves the listed segments ("stim3", "stim4") out and reports the block partial with the note.
@@ -110,15 +117,20 @@ def hand_fix(study_id: str, block: str, path=HAND_FIXES) -> dict | None:
             raise ValueError(f"{path} lists {key[0]} {key[1]} twice")
         seen.add(key)
         segments = [s for s in row["segments"].split(";") if s]
+        cut = _CUT.fullmatch(row["rows"].strip())
         if row["fix"] == "refuse":
-            ok = not segments
+            ok = not segments and not row["rows"].strip()
         elif row["fix"] == "drop_segments":
-            ok = bool(segments) and set(segments) <= _SEGMENTS
+            ok = bool(segments) and set(segments) <= _SEGMENTS and not row["rows"].strip()
+        elif row["fix"] == "cut_rows":
+            ok = not segments and cut is not None and int(cut.group(2)) < int(cut.group(3))
         else:
             ok = False
         if not ok or not row["note"].strip() or not row["her_lines"].strip():
             raise ValueError(f"{path}: the row for {key[0]} {key[1]} breaks the format (fix {row['fix']!r}, segments "
-                             f"{row['segments']!r}, a note and her_lines are needed)")
+                             f"{row['segments']!r}, rows {row['rows']!r}, a note and her_lines are needed)")
         if key == (study_id, block):
-            found = dict(row, segments=segments)
+            found = dict(row, segments=segments,
+                         rows=None if cut is None else {"end": cut.group(1), "n": int(cut.group(2)),
+                                                        "of": int(cut.group(3))})
     return found
