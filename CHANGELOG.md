@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Stage 2: uh3013, uh3014, uh3017, uh3021 and uh3024 (the 2376-pulse protocol, no single pulse) use probe 19 as
+  the single, as her code does for uh3002 (`stage2.SINGLE_STAND_IN`, Garrett 2026-12-19). A run can now get a
+  de-artifacted branch, where her template finds its peak. Not hers: her code names only uh3002. Probe 19 is
+  about 25 ms long, and a pair is cut to the template's length, so de-artifacted pairs from the 5.98 ms gap up end
+  before 20 ms and have no 3-20 ms measure (as uh3002 already). No z baseline: there is still no single
+
 Stage 2 measure settings (G5, 2026-12-15; Garrett: "same as stage 1", z from the last 5 ms):
 - `PROFILES["stage2"]`: measure window 3-20 ms, z baseline from the stimulated single pulses, the last 5 ms only
   (`zscore_pre_ms` is (): the epochs start at -1 ms). The z settings are marked PROVISIONAL with Q4, as stage 1's.

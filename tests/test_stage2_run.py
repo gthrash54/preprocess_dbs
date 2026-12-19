@@ -103,6 +103,15 @@ def test_no_single_gives_no_de_artifacted_branch_but_her_uh3002_stand_in_does(tm
     assert r["segments"]["stim3"]["cleaned"]["dbs_bipolar"]["single"] == "probe_19"
 
 
+@pytest.mark.parametrize("subject", ["uh3013", "uh3014", "uh3017", "uh3021", "UH3024 "])
+def test_the_2376_pulse_patients_use_probe_19_as_the_single(tmp_path, subject):
+    #Garrett 2026-12-19: the 2376-pulse protocol has no single, so these five get her uh3002 stand-in
+    make_stage2_block(tmp_path / "u.h5", reps=2, singles=False, block="contact3", subject=subject)
+    r = _run(tmp_path / "u.h5", _cases(tmp_path / "c", subject, "contact3", "3"))
+    assert r["status"] == "done"
+    assert r["segments"]["stim3"]["cleaned"]["dbs_bipolar"]["single"] == "probe_19"
+
+
 def test_refusals(tmp_path):
     make_stage2_block(tmp_path / "erp.h5", reps=1, block="erp")
     r = _run(tmp_path / "erp.h5", _cases(tmp_path / "c", "SYN2", "erp", "3+ patch-"))
