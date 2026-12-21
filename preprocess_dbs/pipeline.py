@@ -260,8 +260,9 @@ BUILT_IN = {
                              "first pair (her files had only lead 1's pairs)",
         "detrend_span": "Walker notes (stage 2 run): her whole-recording AIC detrend runs on each run's stretch (a file of several runs has "
                         "no single recording to fit)",
-        "no_single": "Walker notes (stage 2 questions): runs with no single pulse (the 2376-pulse protocol) get no de-artifacted branch; uh3002 uses "
-                     "probe 19 as hers. Garrett's question",
+        "no_single": "Walker notes (section 1): uh3002 uses probe 19 as the single, as hers. The 2376-pulse protocol has no single, so "
+                     "uh3013, uh3014, uh3017, uh3021 and uh3024 use probe 19 too (Garrett, 2026-12-19). Others without one get no "
+                     "de-artifacted branch",
     },
     "cortical": {}, #nothing built yet
     "crosstalk": {

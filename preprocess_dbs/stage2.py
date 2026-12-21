@@ -174,8 +174,9 @@ PEAK_HEIGHT_UV = 1500.0 #her alignsignals MinPeakHeight, in uV, "amp is always 3
 PEAK_PROM_UV = 750.0 #MinPeakProm = height / 2
 ARTIFACT_WINDOW_MS = 0.3 #the template is subtracted from the TTL to this far after it (DEA:568)
 SKIPPED_PAIRS_MS = (20.0, 25.0) #uh3 pairs she leaves out of the de-artifacted output (DEA:435-436)
-#her stand-ins for a missing single pulse, by subject (DEA:96, 115-132): uh3002 had no singles and used probe 19
-SINGLE_STAND_IN = {"uh3002": "probe_19"}
+#stand-ins for a missing single pulse, by subject. Hers (DEA:96, 115-132): uh3002 had no singles and used probe 19.
+#Not hers (Garrett 2026-12-19): the 2376-pulse protocol has no single either, so those five patients use probe 19 too
+SINGLE_STAND_IN = {"uh3002": "probe_19", **{s: "probe_19" for s in ("uh3013", "uh3014", "uh3017", "uh3021", "uh3024")}}
 
 
 class NoArtifactPeak(ValueError):
@@ -582,8 +583,8 @@ def deartifact_run(averages: dict, fs: float, study_id: str, scale: float = 1e-6
     single_name = SINGLE_STAND_IN.get(str(study_id).strip().lower(), "single")
     out = {"data": {}, "shift": {}, "status": "ok", "left_out": {}, "single": single_name, "delays": {}}
     if single_name not in averages:
-        out["status"] = (f"no {single_name} average: her template needs a single pulse (the 2376-pulse protocol has "
-                         "none; which stand-in to use is Garrett's question)")
+        out["status"] = (f"no {single_name} average: her template needs a single pulse (SINGLE_STAND_IN names a "
+                         "stand-in by subject)")
         return out
     single = averages[single_name]
     absref = {_pair_isi(c): a for c, a in averages.items() if _pair_isi(c) is not None and _pair_isi(c) < ABSREF_MAX_MS}
